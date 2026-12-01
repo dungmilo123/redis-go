@@ -1,23 +1,35 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"os"
 )
 
-// Ensures gofmt doesn't remove the "net" and "os" imports in stage 1 (feel free to remove this!)
-var _ = net.Listen
-var _ = os.Exit
+func handleConn(conn net.Conn) {
+	defer conn.Close()
 
-func handle(conn net.Conn){
-	buf := make([]byte, 1024)
+	r := bufio.NewReader(conn)
+
 	for {
-		_, err := conn.Read(buf)
+		args, err := readCommand(r)
+
 		if err != nil {
-			break
+			if err != io.EOF {
+				return
+			}
+
+			_ = writeRESP(conn, ErrorValue("ERR Protocol error"))
+			return
 		}
-		conn.Write([]byte("+PONG\r\n"))
+
+		response := executeCommand(args)
+
+		if err := writeRESP(conn, response); err != nil {
+			return
+		}
 	}
 }
 
@@ -38,6 +50,6 @@ func main() {
 			fmt.Println("Error accepting connection: ", err.Error())
 			continue
 		}
-		go handle(conn)
+		go handleConn(conn)
 	}
 }
