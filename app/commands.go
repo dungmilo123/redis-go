@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-func executeCommand(args []string) RESPValue {
+func executeCommand(store *Store, args []string) RESPValue {
 	if len(args) == 0 {
 		return ErrorValue("ERR empty command")
 	}
@@ -18,6 +18,12 @@ func executeCommand(args []string) RESPValue {
 
 	case "ECHO":
 		return handleEcho(args[1:])
+
+	case "SET":
+		return handleSet(store, args[1:])
+
+	case "GET":
+		return handleGet(store, args[1:])
 
 	default:
 		return ErrorValue(
@@ -45,4 +51,35 @@ func handleEcho(args []string) RESPValue {
 	}
 
 	return Bulk(args[0])
+}
+
+func handleSet(store *Store, args []string) RESPValue{
+	if len(args) != 2 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'set' command",
+		)
+	}
+
+	key := args[0]
+	value := args[1]
+
+	store.Set(key, value)
+
+	return Simple("OK")
+}
+
+func handleGet(store *Store, args []string) RESPValue{
+	if len(args) != 1 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'get' command",
+		)
+	}
+
+	key := args[0]
+	value, exists := store.Get(key)
+	if !exists{
+		return NullBulk()
+	}
+
+	return Bulk(value)
 }
