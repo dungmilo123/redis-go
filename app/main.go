@@ -44,7 +44,7 @@ func main() {
 	defer listener.Close()
 
 	store := NewStore()
-	
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {

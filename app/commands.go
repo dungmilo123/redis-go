@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 func executeCommand(store *Store, args []string) RESPValue {
@@ -53,22 +54,38 @@ func handleEcho(args []string) RESPValue {
 	return Bulk(args[0])
 }
 
-func handleSet(store *Store, args []string) RESPValue{
-	if len(args) != 2 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'set' command",
-		)
+func handleSet(store *Store, args []string) RESPValue {
+	key, value, opts, err := parseSetArgs(args)
+	if err != nil {
+		return ErrorValue(err.Error())
 	}
 
-	key := args[0]
-	value := args[1]
+	var expiration time.Time
 
-	store.Set(key, value)
+	if opts.Expiration > 0 {
+		expiration = time.Now().Add(opts.Expiration)
+	}
+
+	if opts.NX {
+		if !store.SetIfAbsent(key, value, expiration) {
+			return NullBulk()
+		}
+		return Simple("OK")
+	}
+
+	if opts.XX {
+		if !store.SetIfPresent(key, value, expiration) {
+			return NullBulk()
+		}
+		return Simple("OK")
+	}
+
+	store.Set(key, value, expiration)
 
 	return Simple("OK")
 }
 
-func handleGet(store *Store, args []string) RESPValue{
+func handleGet(store *Store, args []string) RESPValue {
 	if len(args) != 1 {
 		return ErrorValue(
 			"ERR wrong number of arguments for 'get' command",
@@ -77,7 +94,7 @@ func handleGet(store *Store, args []string) RESPValue{
 
 	key := args[0]
 	value, exists := store.Get(key)
-	if !exists{
+	if !exists {
 		return NullBulk()
 	}
 
