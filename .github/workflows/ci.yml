@@ -29,7 +29,7 @@ jobs:
       - name: go test -race
         run: make race
       - name: Upload binary
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/upload-artifact@v4
         with:
           name: redis-go-linux-amd64

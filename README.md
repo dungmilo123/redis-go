@@ -47,4 +47,4 @@ The Makefile sets `GOTOOLCHAIN=auto`, so Go downloads the toolchain version
 that `go.mod` asks for if yours is older. Integration tests start the real
 connection handler on a free port and speak raw RESP over TCP. GitHub Actions
 (`.github/workflows/ci.yml`) runs the same checks on every push and pull
-request, and uploads the Linux binary as an artifact on pushes to `main`.
+request, and uploads the Linux binary as an artifact on pushes to the default branch.
