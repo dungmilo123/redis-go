@@ -31,3 +31,20 @@ Note: This section is for stages 2 and beyond.
    `app/main.go`.
 1. Run `codecrafters submit` to submit your solution to CodeCrafters. Test
    output will be streamed to your terminal.
+
+# Testing
+
+```sh
+make test       # unit + integration tests
+make race       # tests with the race detector
+make vet        # go vet
+make fmt-check  # fail if gofmt would change anything
+make build      # builds bin/redis-go
+make ci         # everything CI runs
+```
+
+The Makefile sets `GOTOOLCHAIN=auto`, so Go downloads the toolchain version
+that `go.mod` asks for if yours is older. Integration tests start the real
+connection handler on a free port and speak raw RESP over TCP. GitHub Actions
+(`.github/workflows/ci.yml`) runs the same checks on every push and pull
+request, and uploads the Linux binary as an artifact on pushes to `main`.
