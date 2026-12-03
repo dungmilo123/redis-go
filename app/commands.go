@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,9 @@ func executeCommand(store *Store, args []string) RESPValue {
 
 	case "LLEN":
 		return handleLLen(store, args[1:])
+
+	case "BLPOP":
+		return handleBLPop(store, args[1:])
 
 	default:
 		return ErrorValue(
@@ -228,4 +232,52 @@ func handleLPop(store *Store, args []string) RESPValue {
 		}
 		return ArrayValue(items...)
 	}
+}
+
+func handleBLPop(store *Store, args []string) RESPValue {
+	if len(args) < 2 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'blpop' command",
+		)
+	}
+
+	// The final argument is the timeout
+	timeoutArg := args[len(args)-1]
+
+	seconds, err := strconv.ParseFloat(timeoutArg, 64)
+	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return ErrorValue("ERR timeout is not a float or out of range")
+	}
+
+	if seconds < 0 {
+		return ErrorValue("ERR timeout is negative")
+	}
+
+	maxDuration := time.Duration(1<<63 - 1)
+	if seconds >= float64(maxDuration)/float64(time.Second) {
+		return ErrorValue("ERR timeout is not a float or out of range")
+	}
+
+	timeout := time.Duration(seconds * float64(time.Second))
+
+	// A positive timeout smaller than one nanosecond must not accidentally become an infinite timeout
+	if seconds > 0 && timeout == 0 {
+		timeout = time.Nanosecond
+	}
+
+	keys := args[:len(args)-1]
+
+	result, found, err := store.BLPop(keys, timeout)
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+
+	if !found {
+		return NullArrayValue()
+	}
+
+	return ArrayValue(
+		Bulk(result.Key),
+		Bulk(result.Value),
+	)
 }
