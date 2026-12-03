@@ -334,35 +334,38 @@ func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	return BLPopResult{}, false, waiter, nil
 }
 
-func (s *Store) WaitBLPop(waiter *Waiter, timeout time.Duration,) (BLPopResult, bool) {
-	// Timeout == 0 means wait indefinitely
-	if timeout == 0 {
+func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time,) (BLPopResult, bool) {
+	if deadline.IsZero() {
 		<-waiter.notify
 		return waiter.result, true
 	}
 
-	timer := time.NewTimer(timeout)
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return s.cancelWaiter(waiter)
+	}
+
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 
 	select {
-	case <-waiter.notify:
+	case <- waiter.notify:
 		return waiter.result, true
-
 	case <- timer.C:
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		// The waiter may have been served concurrently
-		// with the timer firing
-		if waiter.state == waiterServed {
-			return waiter.result, true
-		}
-
-		waiter.state = waiterCancelled
-		s.removeWaiterLocked(waiter)
-
-		return BLPopResult{}, false
+		return s.cancelWaiter(waiter)
 	}
+}
+
+func (s *Store) cancelWaiter(waiter *Waiter) (BLPopResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if waiter.state == waiterServed {
+		return waiter.result, true
+	}
+	waiter.state = waiterCancelled
+	s.removeWaiterLocked(waiter)
+	return BLPopResult{}, false
 }
 
 func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
@@ -370,8 +373,11 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 	if err != nil || found {
 		return result, found, err
 	}
-
-	result, found = s.WaitBLPop(waiter, timeout)
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	result, found = s.WaitBLPop(waiter, deadline)
 	return result, found, nil
 }
 

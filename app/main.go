@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func handleConn(conn net.Conn, store *Store) {
+func handleConn(conn net.Conn, server *Server) {
 	defer conn.Close()
 
 	r := bufio.NewReader(conn)
@@ -17,15 +17,16 @@ func handleConn(conn net.Conn, store *Store) {
 		args, err := readCommand(r)
 
 		if err != nil {
-			if err != io.EOF {
-				return
+			if err == io.EOF {
+				return // normal disconenct
 			}
 
 			_ = writeRESP(conn, ErrorValue("ERR Protocol error"))
 			return
 		}
 
-		response := executeCommand(store, args)
+		result := server.Submit(args)
+		response := server.Await(result)
 
 		if err := writeRESP(conn, response); err != nil {
 			return
@@ -34,8 +35,6 @@ func handleConn(conn net.Conn, store *Store) {
 }
 
 func main() {
-	// You can use print statements as follows for debugging, they'll be visible when running tests.
-	fmt.Println("Logs from your program will appear here!")
 	listener, err := net.Listen("tcp", "0.0.0.0:6379")
 	if err != nil {
 		fmt.Println("Failed to bind to port 6379")
@@ -44,6 +43,8 @@ func main() {
 	defer listener.Close()
 
 	store := NewStore()
+	server := NewServer(store)
+	go server.Run()
 
 	for {
 		conn, err := listener.Accept()
@@ -51,6 +52,6 @@ func main() {
 			fmt.Println("Error accepting connection: ", err.Error())
 			continue
 		}
-		go handleConn(conn, store)
+		go handleConn(conn, server)
 	}
 }
