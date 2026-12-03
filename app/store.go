@@ -7,6 +7,13 @@ import (
 )
 
 type StoredValueType uint8
+type WaiterState uint8
+
+const (
+	waiterWaiting WaiterState = iota
+	waiterServed
+	waiterCancelled
+)
 
 const (
 	StringValue StoredValueType = iota
@@ -17,6 +24,18 @@ var ErrWrongType = errors.New(
 	"WRONGTYPE Operation against a key holding the wrong kind of value",
 )
 
+type BLPopResult struct {
+	Key   string
+	Value string
+}
+
+type Waiter struct {
+	notify chan struct{}
+	keys   []string
+	result BLPopResult
+	state  WaiterState
+}
+
 type Entry struct {
 	Type      StoredValueType
 	Value     string
@@ -25,13 +44,15 @@ type Entry struct {
 }
 
 type Store struct {
-	mu   sync.RWMutex
-	data map[string]Entry
+	mu      sync.RWMutex
+	data    map[string]Entry
+	waiters map[string][]*Waiter
 }
 
 func NewStore() *Store {
 	return &Store{
-		data: make(map[string]Entry),
+		data:    make(map[string]Entry),
+		waiters: make(map[string][]*Waiter),
 	}
 }
 
@@ -135,6 +156,7 @@ func (s *Store) RPush(key string, elements ...string) (int, error) {
 	defer s.mu.Unlock()
 
 	entry, exists := s.data[key]
+
 	if exists && s.isExpiredEntry(entry) {
 		delete(s.data, key)
 		exists = false
@@ -150,9 +172,20 @@ func (s *Store) RPush(key string, elements ...string) (int, error) {
 	}
 
 	entry.List = append(entry.List, elements...)
-	s.data[key] = entry
 
-	return len(entry.List), nil
+	// Capture the length immediately after pushing
+	// Serving blocked clients may subsequently shorten the list
+	length := len(entry.List)
+
+	s.serveWaitersLocked(key, &entry)
+
+	if len(entry.List) == 0 {
+		delete(s.data, key)
+	} else {
+		s.data[key] = entry
+	}
+
+	return length, nil
 }
 
 // LPush prepends elements to a list, creating the list if necessary
@@ -176,7 +209,6 @@ func (s *Store) LPush(key string, elements ...string) (int, error) {
 		return 0, ErrWrongType
 	}
 
-	// Prepends each argument individually
 	// LPUSH k a b -> b a
 	newList := make([]string, len(elements)+len(entry.List))
 
@@ -185,11 +217,19 @@ func (s *Store) LPush(key string, elements ...string) (int, error) {
 	}
 
 	copy(newList[len(elements):], entry.List)
-
 	entry.List = newList
-	s.data[key] = entry
 
-	return len(entry.List), nil
+	length := len(entry.List)
+
+	s.serveWaitersLocked(key, &entry)
+
+	if len(entry.List) == 0 {
+		delete(s.data, key)
+	} else {
+		s.data[key] = entry
+	}
+
+	return length, nil
 }
 
 // LPop removes and returns up to count elements from the head of a list
@@ -233,6 +273,93 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	}
 
 	return popped, nil
+}
+
+func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
+	s.mu.Lock()
+
+	// Check all keys in their original argument order
+	for _, key := range keys {
+		entry, exists := s.data[key]
+
+		if !exists {
+			continue
+		}
+
+		if s.isExpiredEntry(entry) {
+			delete(s.data, key)
+			continue
+		}
+
+		if entry.Type != ListValue {
+			s.mu.Unlock()
+			return BLPopResult{}, false, ErrWrongType
+		}
+
+		if len(entry.List) == 0 {
+			continue
+		}
+
+		result := BLPopResult{
+			Key:   key,
+			Value: entry.List[0],
+		}
+
+		entry.List = entry.List[1:]
+
+		if len(entry.List) == 0 {
+			delete(s.data, key)
+		} else {
+			s.data[key] = entry
+		}
+
+		s.mu.Unlock()
+		return result, true, nil
+	}
+
+	// All requested list are empty
+	// Register one waiter against every key
+	waiter := &Waiter{
+		notify: make(chan struct{}),
+		keys:   append([]string(nil), keys...),
+		state:  waiterWaiting,
+	}
+
+	for _, key := range keys {
+		s.waiters[key] = append(s.waiters[key], waiter)
+	}
+
+	s.mu.Unlock()
+
+	// Timeout == 0 means wait indefinitely
+	if timeout == 0 {
+		<-waiter.notify
+		return waiter.result, true, nil
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-waiter.notify:
+		return waiter.result, true, nil
+
+	case <-timer.C:
+		s.mu.Lock()
+
+		// Notifications may have won the race with the timer
+		if waiter.state == waiterServed {
+			result := waiter.result
+			s.mu.Unlock()
+			return result, true, nil
+		}
+
+		waiter.state = waiterCancelled
+		s.removeWaiterLocked(waiter)
+
+		s.mu.Unlock()
+		return BLPopResult{}, false, nil
+	}
 }
 
 // LRange returns a copy of the list elements in the inclusive range.
@@ -318,4 +445,70 @@ func (s *Store) isExpiredLocked(key string) bool {
 func (s *Store) isExpiredEntry(entry Entry) bool {
 	return !entry.ExpiresAt.IsZero() &&
 		!time.Now().Before(entry.ExpiresAt)
+}
+
+func (s *Store) removeWaiterLocked(waiter *Waiter) {
+	for _, key := range waiter.keys {
+		queue := s.waiters[key]
+		filtered := queue[:0]
+
+		for _, queued := range queue {
+			if queued != waiter {
+				filtered = append(filtered, queued)
+			}
+		}
+
+		if len(filtered) == 0 {
+			delete(s.waiters, key)
+		} else {
+			s.waiters[key] = filtered
+		}
+	}
+}
+
+func (s *Store) nextWaiterLocked(key string) *Waiter {
+	queue := s.waiters[key]
+
+	for len(queue) > 0 {
+		waiter := queue[0]
+		queue = queue[1:]
+
+		if len(queue) == 0 {
+			delete(s.waiters, key)
+		} else {
+			s.waiters[key] = queue
+		}
+
+		if waiter.state == waiterWaiting {
+			return waiter
+		}
+	}
+
+	return nil
+}
+
+func (s *Store) serveWaitersLocked(key string, entry *Entry) {
+	for len(entry.List) > 0 {
+		waiter := s.nextWaiterLocked(key)
+		if waiter == nil {
+			return
+		}
+
+		element := entry.List[0]
+		entry.List = entry.List[1:]
+
+		// Complete this waiter
+		waiter.result = BLPopResult{
+			Key:   key,
+			Value: element,
+		}
+		waiter.state = waiterServed
+
+		// A waiter can be registered on multiple keys
+		// Remove it from all remanining queues
+		s.removeWaiterLocked(waiter)
+
+		// Wake its goroutine
+		close(waiter.notify)
+	}
 }

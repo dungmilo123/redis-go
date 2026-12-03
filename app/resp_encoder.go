@@ -15,6 +15,7 @@ const (
 	BulkString
 	Array
 	NullBulkString
+	NullArray
 )
 
 type RESPValue struct {
@@ -65,6 +66,12 @@ func NullBulk() RESPValue {
 	}
 }
 
+func NullArrayValue() RESPValue {
+	return RESPValue{
+		Type: NullArray,
+	}
+}
+
 func writeRESP(w io.Writer, v RESPValue) error {
 	switch v.Type {
 	case SimpleString:
@@ -112,6 +119,10 @@ func writeRESP(w io.Writer, v RESPValue) error {
 
 	case NullBulkString:
 		_, err := io.WriteString(w, "$-1\r\n")
+		return err
+
+	case NullArray:
+		_, err := io.WriteString(w, "*-1\r\n")
 		return err
 
 	default:
