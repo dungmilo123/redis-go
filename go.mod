@@ -1,3 +1,3 @@
-module github.com/codecrafters-io/redis-starter-go
+module github.com/dungmilo123/redis-go
 
 go 1.27.0
