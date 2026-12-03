@@ -33,6 +33,9 @@ func executeCommand(store *Store, args []string) RESPValue {
 	case "LPUSH":
 		return handleLPush(store, args[1:])
 
+	case "LPOP":
+		return handleLPop(store, args[1:])
+
 	case "LRANGE":
 		return handleLRange(store, args[1:])
 
@@ -190,4 +193,39 @@ func handleLLen(store *Store, args []string) RESPValue {
 	}
 
 	return IntegerValue(int64(length))
+}
+
+func handleLPop(store *Store, args []string) RESPValue {
+	if len(args) < 1 || len(args) > 2 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'lpop' command",
+		)
+	}
+
+	if len(args) == 1 {
+		result, err := store.LPop(args[0], 1)
+		if err != nil {
+			return ErrorValue(err.Error())
+		}
+
+		if len(result) == 0 {
+			return NullBulk()
+		}
+
+		return Bulk(result[0])
+	} else {
+		count, err := strconv.Atoi(args[1])
+		if err != nil {
+			return ErrorValue("ERR value is not an integer or out of range")
+		}
+		result, err := store.LPop(args[0], count)
+		if err != nil {
+			return ErrorValue(err.Error())
+		}
+		items := make([]RESPValue, len(result))
+		for i, element := range result {
+			items[i] = Bulk(element)
+		}
+		return ArrayValue(items...)
+	}
 }

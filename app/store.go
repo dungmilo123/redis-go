@@ -192,6 +192,49 @@ func (s *Store) LPush(key string, elements ...string) (int, error) {
 	return len(entry.List), nil
 }
 
+// LPop removes and returns up to count elements from the head of a list
+func (s *Store) LPop(key string, count int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.data[key]
+	if !exists {
+		return []string{}, nil
+	}
+
+	if s.isExpiredEntry(entry) {
+		delete(s.data, key)
+		return []string{}, nil
+	}
+
+	if entry.Type != ListValue {
+		return nil, ErrWrongType
+	}
+
+	if count <= 0 {
+		return []string{}, nil
+	}
+
+	n := min(count, len(entry.List))
+	if n == 0 {
+		delete(s.data, key)
+		return []string{}, nil
+	}
+
+	popped := make([]string, n)
+	copy(popped, entry.List[:n])
+
+	entry.List = entry.List[n:]
+
+	if len(entry.List) == 0 {
+		delete(s.data, key)
+	} else {
+		s.data[key] = entry
+	}
+
+	return popped, nil
+}
+
 // LRange returns a copy of the list elements in the inclusive range.
 // Negative indexes are counted from the end of the list.
 func (s *Store) LRange(
