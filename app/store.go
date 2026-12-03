@@ -281,10 +281,10 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	return popped, nil
 }
 
-func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
+func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	// Check all keys in their original argument order
 	for _, key := range keys {
 		entry, exists := s.data[key]
 
@@ -292,14 +292,13 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 			continue
 		}
 
-		if s.isExpiredEntry(entry) {
+		if s.isExpiredEntry(entry){
 			delete(s.data, key)
 			continue
 		}
 
 		if entry.Type != ListValue {
-			s.mu.Unlock()
-			return BLPopResult{}, false, ErrWrongType
+			return BLPopResult{}, false, nil, ErrWrongType
 		}
 
 		if len(entry.List) == 0 {
@@ -307,40 +306,39 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 		}
 
 		result := BLPopResult{
-			Key:   key,
+			Key: key,
 			Value: entry.List[0],
 		}
 
 		entry.List = entry.List[1:]
 
 		if len(entry.List) == 0 {
-			delete(s.data, key)
+			delete(s.data,key)
 		} else {
 			s.data[key] = entry
 		}
-
-		s.mu.Unlock()
-		return result, true, nil
+		return result, true, nil, nil
 	}
 
-	// All requested list are empty
-	// Register one waiter against every key
+	// No element, register a waiter
 	waiter := &Waiter{
 		notify: make(chan struct{}),
-		keys:   append([]string(nil), keys...),
-		state:  waiterWaiting,
+		keys: append([]string(nil), keys...),
+		state: waiterWaiting,
 	}
 
 	for _, key := range keys {
 		s.waiters[key] = append(s.waiters[key], waiter)
 	}
 
-	s.mu.Unlock()
+	return BLPopResult{}, false, waiter, nil
+}
 
+func (s *Store) WaitBLPop(waiter *Waiter, timeout time.Duration,) (BLPopResult, bool) {
 	// Timeout == 0 means wait indefinitely
 	if timeout == 0 {
 		<-waiter.notify
-		return waiter.result, true, nil
+		return waiter.result, true
 	}
 
 	timer := time.NewTimer(timeout)
@@ -348,24 +346,33 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 
 	select {
 	case <-waiter.notify:
-		return waiter.result, true, nil
+		return waiter.result, true
 
-	case <-timer.C:
+	case <- timer.C:
 		s.mu.Lock()
+		defer s.mu.Unlock()
 
-		// Notifications may have won the race with the timer
+		// The waiter may have been served concurrently
+		// with the timer firing
 		if waiter.state == waiterServed {
-			result := waiter.result
-			s.mu.Unlock()
-			return result, true, nil
+			return waiter.result, true
 		}
 
 		waiter.state = waiterCancelled
 		s.removeWaiterLocked(waiter)
 
-		s.mu.Unlock()
-		return BLPopResult{}, false, nil
+		return BLPopResult{}, false
 	}
+}
+
+func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
+	result, found, waiter, err := s.StartBLPop(keys)
+	if err != nil || found {
+		return result, found, err
+	}
+
+	result, found = s.WaitBLPop(waiter, timeout)
+	return result, found, nil
 }
 
 // LRange returns a copy of the list elements in the inclusive range.
