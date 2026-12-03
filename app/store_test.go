@@ -433,3 +433,185 @@ func TestStoreLPushLLenWrongType(t *testing.T) {
 		t.Fatalf("LLen error = %v, want %v", err, ErrWrongType)
 	}
 }
+
+func TestStoreLPop(t *testing.T) {
+	tests := []struct {
+		name       string
+		initial    []string
+		count      int
+		wantPopped []string
+		wantRemain []string
+	}{
+		{
+			name:       "pop one element",
+			initial:    []string{"a", "b", "c"},
+			count:      1,
+			wantPopped: []string{"a"},
+			wantRemain: []string{"b", "c"},
+		},
+		{
+			name:       "pop multiple elements",
+			initial:    []string{"a", "b", "c", "d"},
+			count:      2,
+			wantPopped: []string{"a", "b"},
+			wantRemain: []string{"c", "d"},
+		},
+		{
+			name:       "pop more elements than list contains",
+			initial:    []string{"a", "b"},
+			count:      5,
+			wantPopped: []string{"a", "b"},
+			wantRemain: []string{},
+		},
+		{
+			name:       "pop entire list",
+			initial:    []string{"a"},
+			count:      1,
+			wantPopped: []string{"a"},
+			wantRemain: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+
+			_, err := s.RPush("list", tt.initial...)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := s.LPop("list", tt.count)
+			if err != nil {
+				t.Fatalf("LPop returned error: %v", err)
+			}
+
+			if !reflect.DeepEqual(got, tt.wantPopped) {
+				t.Errorf("LPop = %v, want %v", got, tt.wantPopped)
+			}
+
+			remaining, err := s.LRange("list", 0, -1)
+			if err != nil {
+				t.Fatalf("LRange returned error: %v", err)
+			}
+
+			if !reflect.DeepEqual(remaining, tt.wantRemain) {
+				t.Errorf("remaining list = %v, want %v", remaining, tt.wantRemain)
+			}
+		})
+	}
+}
+
+func TestStoreLPopMissingKey(t *testing.T) {
+	s := NewStore()
+
+	got, err := s.LPop("missing", 1)
+	if err != nil {
+		t.Fatalf("LPop returned error: %v", err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("LPop = %v, want empty result", got)
+	}
+}
+
+func TestStoreLPopDeletesEmptyList(t *testing.T) {
+	s := NewStore()
+
+	_, err := s.RPush("list", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.LPop("list", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("LPop = %v, want [a]", got)
+	}
+
+	length, err := s.LLen("list")
+	if err != nil {
+		t.Fatalf("LLen returned error: %v", err)
+	}
+
+	if length != 0 {
+		t.Fatalf("LLen = %d, want 0", length)
+	}
+
+	// The key should behave as missing after the last element is popped.
+	got, err = s.LRange("list", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("LRange = %v, want empty result", got)
+	}
+}
+
+func TestStoreLPopInvalidCount(t *testing.T) {
+	tests := []struct {
+		name  string
+		count int
+	}{
+		{name: "zero count", count: 0},
+		{name: "negative count", count: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+
+			_, err := s.RPush("list", "a", "b", "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := s.LPop("list", tt.count)
+			if err != nil {
+				t.Fatalf("LPop returned error: %v", err)
+			}
+
+			if len(got) != 0 {
+				t.Errorf("LPop = %v, want empty result", got)
+			}
+
+			remaining, err := s.LRange("list", 0, -1)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := []string{"a", "b", "c"}
+			if !reflect.DeepEqual(remaining, want) {
+				t.Errorf("list after invalid count = %v, want %v", remaining, want)
+			}
+		})
+	}
+}
+
+func TestStoreLPopWrongType(t *testing.T) {
+	s := NewStore()
+	s.Set("string", "value", time.Time{})
+
+	_, err := s.LPop("string", 1)
+	if err != ErrWrongType {
+		t.Fatalf("LPop error = %v, want %v", err, ErrWrongType)
+	}
+}
+
+func TestStoreLPopExpiredKey(t *testing.T) {
+	s := NewStore()
+	s.Set("expired", "value", past())
+
+	got, err := s.LPop("expired", 1)
+	if err != nil {
+		t.Fatalf("LPop returned error: %v", err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("LPop = %v, want empty result", got)
+	}
+}
