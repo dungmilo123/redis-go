@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -613,5 +615,205 @@ func TestStoreLPopExpiredKey(t *testing.T) {
 
 	if len(got) != 0 {
 		t.Fatalf("LPop = %v, want empty result", got)
+	}
+}
+
+func TestStoreIncrMissingKey(t *testing.T) {
+	s := NewStore()
+
+	got, err := s.Incr("counter")
+	if err != nil {
+		t.Fatalf("Incr returned error: %v", err)
+	}
+	if got != 1 {
+		t.Fatalf("Incr = %d, want 1", got)
+	}
+
+	value, exists := s.Get("counter")
+	if !exists || value != "1" {
+		t.Fatalf("Get = %q, %v; want 1, true", value, exists)
+	}
+}
+
+func TestStoreIncrExistingValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int64
+	}{
+		{"zero", "0", 1},
+		{"positive", "41", 42},
+		{"negative", "-10", -9},
+		{"negative one", "-1", 0},
+		{"maximum minus one", "9223372036854775806", math.MaxInt64},
+		{"minimum integer", "-9223372036854775808", math.MinInt64 + 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+			s.Set("counter", tt.value, time.Time{})
+
+			got, err := s.Incr("counter")
+			if err != nil {
+				t.Fatalf("Incr returned error: %v", err)
+			}
+
+			if got != tt.want {
+				t.Fatalf("Incr = %d, want %d", got, tt.want)
+			}
+
+			value, exists := s.Get("counter")
+			want := strconv.FormatInt(tt.want, 10)
+
+			if !exists || value != want {
+				t.Fatalf("Get = %q, %v; want %q, true", value, exists, want)
+			}
+		})
+	}
+}
+
+func TestStoreIncrInvalidValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{"alphabetic", "hello"},
+		{"decimal", "1.5"},
+		{"empty", ""},
+		{"positive overflow", "9223372036854775808"},
+		{"negative overflow", "-9223372036854775809"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+			s.Set("counter", tt.value, time.Time{})
+
+			_, err := s.Incr("counter")
+			if err != ErrNotIntegerOrOutOfRange {
+				t.Fatalf("Incr error = %v, want %v",
+					err, ErrNotIntegerOrOutOfRange)
+			}
+
+			// A failed increment must not modify the stored value.
+			got, exists := s.Get("counter")
+			if !exists || got != tt.value {
+				t.Fatalf("value after failed Incr = %q, %v; want %q, true",
+					got, exists, tt.value)
+			}
+		})
+	}
+}
+
+func TestStoreIncrOverflow(t *testing.T) {
+	s := NewStore()
+	s.Set("counter", strconv.FormatInt(math.MaxInt64, 10), time.Time{})
+
+	_, err := s.Incr("counter")
+	if err != ErrNotIntegerOrOutOfRange {
+		t.Fatalf("Incr error = %v, want %v",
+			err, ErrNotIntegerOrOutOfRange)
+	}
+
+	got, exists := s.Get("counter")
+	want := strconv.FormatInt(math.MaxInt64, 10)
+
+	if !exists || got != want {
+		t.Fatalf("value after overflow = %q, %v; want %q, true",
+			got, exists, want)
+	}
+}
+
+func TestStoreIncrWrongType(t *testing.T) {
+	s := NewStore()
+
+	_, err := s.RPush("list", "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = s.Incr("list")
+	if err != ErrWrongType {
+		t.Fatalf("Incr error = %v, want %v", err, ErrWrongType)
+	}
+}
+
+func TestStoreIncrExpiredKey(t *testing.T) {
+	s := NewStore()
+	s.Set("counter", "100", past())
+
+	got, err := s.Incr("counter")
+	if err != nil {
+		t.Fatalf("Incr returned error: %v", err)
+	}
+
+	if got != 1 {
+		t.Fatalf("Incr = %d, want 1", got)
+	}
+
+	value, exists := s.Get("counter")
+	if !exists || value != "1" {
+		t.Fatalf("Get = %q, %v; want 1, true", value, exists)
+	}
+}
+
+func TestStoreIncrPreservesExpiry(t *testing.T) {
+	s := NewStore()
+
+	expiration := future()
+	s.Set("counter", "10", expiration)
+
+	got, err := s.Incr("counter")
+	if err != nil {
+		t.Fatalf("Incr returned error: %v", err)
+	}
+	if got != 11 {
+		t.Fatalf("Incr = %d, want 11", got)
+	}
+
+	entry, exists := s.data["counter"]
+	if !exists {
+		t.Fatal("counter key disappeared")
+	}
+
+	if !entry.ExpiresAt.Equal(expiration) {
+		t.Fatalf("ExpiresAt = %v, want %v", entry.ExpiresAt, expiration)
+	}
+}
+
+func TestStoreConcurrentIncr(t *testing.T) {
+	s := NewStore()
+
+	const goroutines = 16
+	const incrementsPerGoroutine = 1000
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < incrementsPerGoroutine; j++ {
+				if _, err := s.Incr("counter"); err != nil {
+					t.Errorf("Incr returned error: %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	got, exists := s.Get("counter")
+	want := strconv.FormatInt(
+		int64(goroutines*incrementsPerGoroutine),
+		10,
+	)
+
+	if !exists || got != want {
+		t.Fatalf("counter = %q, %v; want %q, true", got, exists, want)
 	}
 }

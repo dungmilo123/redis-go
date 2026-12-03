@@ -46,6 +46,9 @@ func executeCommand(store *Store, args []string) RESPValue {
 	case "BLPOP":
 		return handleBLPop(store, args[1:])
 
+	case "INCR":
+		return handleIncr(store, args[1:])
+
 	default:
 		return ErrorValue(
 			fmt.Sprintf("ERR unknown command '%s'", args[0]),
@@ -280,4 +283,17 @@ func handleBLPop(store *Store, args []string) RESPValue {
 		Bulk(result.Key),
 		Bulk(result.Value),
 	)
+}
+
+func handleIncr(store *Store, args []string) RESPValue {
+	if len(args) != 1 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'incr' command",
+		)
+	}
+	result, err := store.Incr(args[0])
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+	return IntegerValue(result)
 }

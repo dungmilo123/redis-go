@@ -36,6 +36,9 @@ func TestExecuteCommand(t *testing.T) {
 		{"lpush missing element", []string{"LPUSH", "k"}, ErrorValue("ERR wrong number of arguments for 'lpush' command")},
 		{"llen no args", []string{"LLEN"}, ErrorValue("ERR wrong number of arguments for 'llen' command")},
 		{"llen too many", []string{"LLEN", "k", "extra"}, ErrorValue("ERR wrong number of arguments for 'llen' command")},
+		{"incr no args", []string{"INCR"}, ErrorValue("ERR wrong number of arguments for 'incr' command")},
+		{"incr too many args", []string{"INCR", "k", "extra"}, ErrorValue("ERR wrong number of arguments for 'incr' command")},
+		{"incr lowercase", []string{"incr", "k"}, IntegerValue(1)},
 	}
 
 	for _, tt := range tests {
@@ -211,5 +214,115 @@ func TestExecuteLPushLLenSequence(t *testing.T) {
 			t.Fatalf("step %d %v: got %+v, want %+v",
 				i, st.args, got, st.want)
 		}
+	}
+}
+
+func TestExecuteIncrSequence(t *testing.T) {
+	s := NewStore()
+
+	steps := []struct {
+		args []string
+		want RESPValue
+	}{
+		{[]string{"INCR", "counter"}, IntegerValue(1)},
+		{[]string{"GET", "counter"}, Bulk("1")},
+		{[]string{"INCR", "counter"}, IntegerValue(2)},
+		{[]string{"INCR", "counter"}, IntegerValue(3)},
+		{[]string{"GET", "counter"}, Bulk("3")},
+
+		// INCR should work with an existing integer value.
+		{[]string{"SET", "counter", "41"}, Simple("OK")},
+		{[]string{"INCR", "counter"}, IntegerValue(42)},
+		{[]string{"GET", "counter"}, Bulk("42")},
+
+		// Negative values are valid integers.
+		{[]string{"SET", "negative", "-10"}, Simple("OK")},
+		{[]string{"INCR", "negative"}, IntegerValue(-9)},
+		{[]string{"GET", "negative"}, Bulk("-9")},
+	}
+
+	for i, step := range steps {
+		got := executeCommand(s, step.args)
+		if !reflect.DeepEqual(got, step.want) {
+			t.Fatalf(
+				"step %d %v: got %+v, want %+v",
+				i, step.args, got, step.want,
+			)
+		}
+	}
+}
+
+func TestExecuteIncrInvalidValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{"alphabetic", "hello"},
+		{"decimal", "1.5"},
+		{"empty", ""},
+		{"positive overflow", "9223372036854775808"},
+		{"negative overflow", "-9223372036854775809"},
+	}
+
+	want := ErrorValue("ERR value is not an integer or out of range")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+
+			executeCommand(s, []string{"SET", "counter", tt.value})
+
+			got := executeCommand(s, []string{"INCR", "counter"})
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("INCR = %+v, want %+v", got, want)
+			}
+
+			// Failed INCR must leave the original value untouched.
+			got = executeCommand(s, []string{"GET", "counter"})
+			expected := Bulk(tt.value)
+
+			if !reflect.DeepEqual(got, expected) {
+				t.Fatalf("GET after failed INCR = %+v, want %+v",
+					got, expected)
+			}
+		})
+	}
+}
+
+func TestExecuteIncrOverflow(t *testing.T) {
+	s := NewStore()
+
+	executeCommand(s, []string{
+		"SET", "counter", "9223372036854775807",
+	})
+
+	want := ErrorValue("ERR value is not an integer or out of range")
+
+	got := executeCommand(s, []string{"INCR", "counter"})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("INCR = %+v, want %+v", got, want)
+	}
+
+	// Overflow must not modify the stored value.
+	got = executeCommand(s, []string{"GET", "counter"})
+	expected := Bulk("9223372036854775807")
+
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("GET after overflow = %+v, want %+v", got, expected)
+	}
+}
+
+func TestExecuteIncrWrongType(t *testing.T) {
+	s := NewStore()
+
+	executeCommand(s, []string{"RPUSH", "list", "a", "b"})
+
+	want := ErrorValue(
+		"WRONGTYPE Operation against a key holding the wrong kind of value",
+	)
+
+	got := executeCommand(s, []string{"INCR", "list"})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("INCR = %+v, want %+v", got, want)
 	}
 }

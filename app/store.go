@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"math"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -22,6 +24,10 @@ const (
 
 var ErrWrongType = errors.New(
 	"WRONGTYPE Operation against a key holding the wrong kind of value",
+)
+
+var ErrNotIntegerOrOutOfRange = errors.New(
+	"ERR value is not an integer or out of range",
 )
 
 type BLPopResult struct {
@@ -362,49 +368,6 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 	}
 }
 
-// LPop removes and returns up to count elements from the head of a list
-func (s *Store) LPop(key string, count int) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	entry, exists := s.data[key]
-	if !exists {
-		return []string{}, nil
-	}
-
-	if s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		return []string{}, nil
-	}
-
-	if entry.Type != ListValue {
-		return nil, ErrWrongType
-	}
-
-	if count <= 0 {
-		return []string{}, nil
-	}
-
-	n := min(count, len(entry.List))
-	if n == 0 {
-		delete(s.data, key)
-		return []string{}, nil
-	}
-
-	popped := make([]string, n)
-	copy(popped, entry.List[:n])
-
-	entry.List = entry.List[n:]
-
-	if len(entry.List) == 0 {
-		delete(s.data, key)
-	} else {
-		s.data[key] = entry
-	}
-
-	return popped, nil
-}
-
 // LRange returns a copy of the list elements in the inclusive range.
 // Negative indexes are counted from the end of the list.
 func (s *Store) LRange(
@@ -478,6 +441,41 @@ func (s *Store) LLen(key string) (int, error) {
 
 	return len(entry.List), nil
 
+}
+
+// Incr increment the integer value stored at key by 1 and return the new value
+func (s *Store) Incr(key string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.data[key]
+
+	if !exists || s.isExpiredEntry(entry) {
+		s.data[key] = Entry{
+			Type:  StringValue,
+			Value: "1",
+		}
+		return 1, nil
+	}
+
+	if entry.Type != StringValue {
+		return 0, ErrWrongType
+	}
+
+	value, err := strconv.ParseInt(entry.Value, 10, 64)
+	if err != nil {
+		return 0, ErrNotIntegerOrOutOfRange
+	}
+
+	if value == math.MaxInt64 {
+		return 0, ErrNotIntegerOrOutOfRange
+	}
+
+	value++
+	entry.Value = strconv.FormatInt(value, 10)
+	s.data[key] = entry
+
+	return value, nil
 }
 
 func (s *Store) isExpiredLocked(key string) bool {
