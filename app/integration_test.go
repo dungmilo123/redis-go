@@ -69,15 +69,19 @@ func (c *client) send(payload string) string {
 
 func (c *client) readReply() string {
 	c.t.Helper()
+
 	line, err := c.r.ReadString('\n')
 	if err != nil {
 		c.t.Fatalf("read: %v", err)
 	}
-	if line[0] == '$' {
+
+	switch line[0] {
+	case '$':
 		var n int
 		if _, err := fmt.Sscanf(line, "$%d\r\n", &n); err != nil {
 			c.t.Fatalf("bad bulk header %q", line)
 		}
+
 		if n >= 0 {
 			buf := make([]byte, n+2)
 			if _, err := io.ReadFull(c.r, buf); err != nil {
@@ -85,7 +89,18 @@ func (c *client) readReply() string {
 			}
 			line += string(buf)
 		}
+
+	case '*':
+		var n int
+		if _, err := fmt.Sscanf(line, "*%d\r\n", &n); err != nil {
+			c.t.Fatalf("bad array header %q", line)
+		}
+
+		for i := 0; i < n; i++ {
+			line += c.readReply()
+		}
 	}
+
 	return line
 }
 
@@ -189,5 +204,80 @@ func TestIntegrationMalformedClosesConnection(t *testing.T) {
 	io.WriteString(c.conn, "+not-a-command\r\n")
 	if _, err := c.r.ReadString('\n'); err == nil {
 		t.Fatal("expected connection to be closed")
+	}
+}
+
+func TestIntegrationLists(t *testing.T) {
+	c := dial(t, startServer(t))
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "RPUSH creates list",
+			args: []string{"RPUSH", "k", "a", "b", "c"},
+			want: ":3\r\n",
+		},
+		{
+			name: "LRANGE entire list",
+			args: []string{"LRANGE", "k", "0", "-1"},
+			want: "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n",
+		},
+		{
+			name: "LRANGE negative indexes",
+			args: []string{"LRANGE", "k", "-2", "-1"},
+			want: "*2\r\n$1\r\nb\r\n$1\r\nc\r\n",
+		},
+		{
+			name: "RPUSH appends",
+			args: []string{"RPUSH", "k", "d"},
+			want: ":4\r\n",
+		},
+		{
+			name: "LRANGE after append",
+			args: []string{"LRANGE", "k", "0", "-1"},
+			want: "*4\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n$1\r\nd\r\n",
+		},
+		{
+			name: "missing list",
+			args: []string{"LRANGE", "missing", "0", "-1"},
+			want: "*0\r\n",
+		},
+		{
+			name: "GET on list",
+			args: []string{"GET", "k"},
+			want: "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n",
+		},
+		{
+			name: "SET overwrites list",
+			args: []string{"SET", "k", "hello"},
+			want: "+OK\r\n",
+		},
+		{
+			name: "GET after overwrite",
+			args: []string{"GET", "k"},
+			want: "$5\r\nhello\r\n",
+		},
+		{
+			name: "LRANGE on string",
+			args: []string{"LRANGE", "k", "0", "-1"},
+			want: "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n",
+		},
+		{
+			name: "RPUSH on string",
+			args: []string{"RPUSH", "k", "x"},
+			want: "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := c.cmd(tt.args...)
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

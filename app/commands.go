@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,6 +26,12 @@ func executeCommand(store *Store, args []string) RESPValue {
 
 	case "GET":
 		return handleGet(store, args[1:])
+
+	case "RPUSH":
+		return handleRPush(store, args[1:])
+
+	case "LRANGE":
+		return handleLRange(store, args[1:])
 
 	default:
 		return ErrorValue(
@@ -92,11 +99,59 @@ func handleGet(store *Store, args []string) RESPValue {
 		)
 	}
 
-	key := args[0]
-	value, exists := store.Get(key)
+	value, exists, err := store.GetString(args[0])
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+
 	if !exists {
 		return NullBulk()
 	}
 
 	return Bulk(value)
+}
+
+func handleRPush(store *Store, args []string) RESPValue {
+	if len(args) < 2 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'rpush' command",
+		)
+	}
+
+	length, err := store.RPush(args[0], args[1:]...)
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+
+	return IntegerValue(int64(length))
+}
+
+func handleLRange(store *Store, args []string) RESPValue {
+	if len(args) != 3 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'lrange' command",
+		)
+	}
+
+	start, err := strconv.Atoi(args[1])
+	if err != nil {
+		return ErrorValue("ERR value is not an integer or out of range")
+	}
+
+	stop, err := strconv.Atoi(args[2])
+	if err != nil {
+		return ErrorValue("ERR value is not an integer or out of range")
+	}
+
+	elements, err := store.LRange(args[0], start, stop)
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+
+	items := make([]RESPValue, len(elements))
+	for i, element := range elements {
+		items[i] = Bulk(element)
+	}
+
+	return ArrayValue(items...)
 }

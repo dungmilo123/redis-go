@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -105,4 +106,258 @@ func TestStoreConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestStoreRPush(t *testing.T) {
+	s := NewStore()
+
+	length, err := s.RPush("list", "a", "b", "c")
+	if err != nil {
+		t.Fatalf("RPush returned error: %v", err)
+	}
+	if length != 3 {
+		t.Fatalf("RPush length = %d, want 3", length)
+	}
+
+	length, err = s.RPush("list", "d", "e")
+	if err != nil {
+		t.Fatalf("RPush returned error: %v", err)
+	}
+	if length != 5 {
+		t.Fatalf("RPush length = %d, want 5", length)
+	}
+
+	got, err := s.LRange("list", 0, -1)
+	if err != nil {
+		t.Fatalf("LRange returned error: %v", err)
+	}
+
+	want := []string{"a", "b", "c", "d", "e"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LRange = %v, want %v", got, want)
+	}
+}
+
+func TestStoreLRange(t *testing.T) {
+	s := NewStore()
+
+	_, err := s.RPush("list", "a", "b", "c", "d", "e")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name  string
+		start int
+		stop  int
+		want  []string
+	}{
+		{
+			name:  "entire list",
+			start: 0,
+			stop:  -1,
+			want:  []string{"a", "b", "c", "d", "e"},
+		},
+		{
+			name:  "negative range",
+			start: -2,
+			stop:  -1,
+			want:  []string{"d", "e"},
+		},
+		{
+			name:  "inclusive stop",
+			start: 1,
+			stop:  3,
+			want:  []string{"b", "c", "d"},
+		},
+		{
+			name:  "negative start beyond beginning",
+			start: -10,
+			stop:  1,
+			want:  []string{"a", "b"},
+		},
+		{
+			name:  "stop beyond end",
+			start: 3,
+			stop:  10,
+			want:  []string{"d", "e"},
+		},
+		{
+			name:  "start beyond end",
+			start: 5,
+			stop:  10,
+			want:  []string{},
+		},
+		{
+			name:  "start greater than stop",
+			start: 3,
+			stop:  1,
+			want:  []string{},
+		},
+		{
+			name:  "range entirely before beginning",
+			start: -10,
+			stop:  -6,
+			want:  []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := s.LRange("list", tt.start, tt.stop)
+			if err != nil {
+				t.Fatalf("LRange returned error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("LRange = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStoreListMissingKey(t *testing.T) {
+	s := NewStore()
+
+	got, err := s.LRange("missing", 0, -1)
+	if err != nil {
+		t.Fatalf("LRange returned error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("LRange = %v, want empty list", got)
+	}
+}
+
+func TestStoreWrongType(t *testing.T) {
+	s := NewStore()
+	s.Set("string", "value", time.Time{})
+
+	if _, err := s.RPush("string", "element"); err != ErrWrongType {
+		t.Fatalf("RPush error = %v, want %v", err, ErrWrongType)
+	}
+
+	if _, err := s.LRange("string", 0, -1); err != ErrWrongType {
+		t.Fatalf("LRange error = %v, want %v", err, ErrWrongType)
+	}
+
+	_, err := s.RPush("list", "element")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, exists := s.Get("list"); exists {
+		t.Fatal("Get should not return a list as a string")
+	}
+
+	if _, _, err := s.GetString("list"); err != ErrWrongType {
+		t.Fatalf("GetString error = %v, want %v", err, ErrWrongType)
+	}
+}
+
+func TestStoreSetOverwritesList(t *testing.T) {
+	s := NewStore()
+
+	_, err := s.RPush("key", "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Set("key", "string value", time.Time{})
+
+	got, exists := s.Get("key")
+	if !exists || got != "string value" {
+		t.Fatalf("Get = %q, %v; want string value, true", got, exists)
+	}
+
+	if _, err := s.LRange("key", 0, -1); err != ErrWrongType {
+		t.Fatalf("LRange error = %v, want %v", err, ErrWrongType)
+	}
+}
+
+func TestStoreListExpiry(t *testing.T) {
+	s := NewStore()
+
+	s.Set("expired", "old", past())
+
+	length, err := s.RPush("expired", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if length != 1 {
+		t.Fatalf("RPush length = %d, want 1", length)
+	}
+
+	got, err := s.LRange("expired", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"new"}) {
+		t.Fatalf("LRange = %v, want [new]", got)
+	}
+}
+
+func TestStoreConcurrentRPush(t *testing.T) {
+	s := NewStore()
+
+	const goroutines = 8
+	const elementsPerGoroutine = 100
+
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < elementsPerGoroutine; j++ {
+				if _, err := s.RPush("list", "x"); err != nil {
+					t.Errorf("RPush returned error: %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	got, err := s.LRange("list", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := goroutines * elementsPerGoroutine
+	if len(got) != want {
+		t.Fatalf("list length = %d, want %d", len(got), want)
+	}
+}
+
+func TestStoreLRangeIntegerBoundaries(t *testing.T) {
+	s := NewStore()
+	_, err := s.RPush("k", "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	maxInt := int(^uint(0) >> 1)
+	minInt := -maxInt - 1
+
+	tests := []struct {
+		name        string
+		start, stop int
+		want        []string
+	}{
+		{"minimum start", minInt, -1, []string{"a", "b", "c"}},
+		{"maximum stop", 0, maxInt, []string{"a", "b", "c"}},
+		{"minimum stop", 0, minInt, []string{}},
+		{"maximum start", maxInt, -1, []string{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := s.LRange("k", tt.start, tt.stop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
