@@ -30,8 +30,14 @@ func executeCommand(store *Store, args []string) RESPValue {
 	case "RPUSH":
 		return handleRPush(store, args[1:])
 
+	case "LPUSH":
+		return handleLPush(store, args[1:])
+
 	case "LRANGE":
 		return handleLRange(store, args[1:])
+
+	case "LLEN":
+		return handleLLen(store, args[1:])
 
 	default:
 		return ErrorValue(
@@ -126,6 +132,21 @@ func handleRPush(store *Store, args []string) RESPValue {
 	return IntegerValue(int64(length))
 }
 
+func handleLPush(store *Store, args []string) RESPValue {
+	if len(args) < 2 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'lpush' command",
+		)
+	}
+
+	length, err := store.LPush(args[0], args[1:]...)
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+
+	return IntegerValue(int64(length))
+}
+
 func handleLRange(store *Store, args []string) RESPValue {
 	if len(args) != 3 {
 		return ErrorValue(
@@ -154,4 +175,19 @@ func handleLRange(store *Store, args []string) RESPValue {
 	}
 
 	return ArrayValue(items...)
+}
+
+func handleLLen(store *Store, args []string) RESPValue {
+	if len(args) != 1 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'llen' command",
+		)
+	}
+
+	length, err := store.LLen(args[0])
+	if err != nil {
+		return ErrorValue(err.Error())
+	}
+
+	return IntegerValue(int64(length))
 }

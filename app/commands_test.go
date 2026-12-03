@@ -32,6 +32,10 @@ func TestExecuteCommand(t *testing.T) {
 		{"lrange too many", []string{"LRANGE", "k", "0", "-1", "extra"}, ErrorValue("ERR wrong number of arguments for 'lrange' command")},
 		{"lrange invalid start", []string{"LRANGE", "k", "abc", "-1"}, ErrorValue("ERR value is not an integer or out of range")},
 		{"lrange invalid stop", []string{"LRANGE", "k", "0", "abc"}, ErrorValue("ERR value is not an integer or out of range")},
+		{"lpush no args", []string{"LPUSH"}, ErrorValue("ERR wrong number of arguments for 'lpush' command")},
+		{"lpush missing element", []string{"LPUSH", "k"}, ErrorValue("ERR wrong number of arguments for 'lpush' command")},
+		{"llen no args", []string{"LLEN"}, ErrorValue("ERR wrong number of arguments for 'llen' command")},
+		{"llen too many", []string{"LLEN", "k", "extra"}, ErrorValue("ERR wrong number of arguments for 'llen' command")},
 	}
 
 	for _, tt := range tests {
@@ -180,5 +184,32 @@ func TestExecuteSetOverwritesList(t *testing.T) {
 	want := ErrorValue("WRONGTYPE Operation against a key holding the wrong kind of value")
 	if got := executeCommand(s, []string{"LRANGE", "k", "0", "-1"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("LRANGE = %+v, want %+v", got, want)
+	}
+}
+
+func TestExecuteLPushLLenSequence(t *testing.T) {
+	s := NewStore()
+
+	steps := []struct {
+		args []string
+		want RESPValue
+	}{
+		{[]string{"RPUSH", "k", "a"}, IntegerValue(1)},
+		{[]string{"LPUSH", "k", "x", "y"}, IntegerValue(3)},
+		{[]string{"LRANGE", "k", "0", "-1"}, ArrayValue(
+			Bulk("y"), Bulk("x"), Bulk("a"),
+		)},
+		{[]string{"LLEN", "k"}, IntegerValue(3)},
+		{[]string{"LLEN", "missing"}, IntegerValue(0)},
+		{[]string{"LPUSH", "new", "a"}, IntegerValue(1)},
+		{[]string{"LLEN", "new"}, IntegerValue(1)},
+	}
+
+	for i, st := range steps {
+		got := executeCommand(s, st.args)
+		if !reflect.DeepEqual(got, st.want) {
+			t.Fatalf("step %d %v: got %+v, want %+v",
+				i, st.args, got, st.want)
+		}
 	}
 }

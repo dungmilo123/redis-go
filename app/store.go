@@ -155,6 +155,43 @@ func (s *Store) RPush(key string, elements ...string) (int, error) {
 	return len(entry.List), nil
 }
 
+// LPush prepends elements to a list, creating the list if necessary
+func (s *Store) LPush(key string, elements ...string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.data[key]
+
+	if exists && s.isExpiredEntry(entry) {
+		delete(s.data, key)
+		exists = false
+	}
+
+	if !exists {
+		entry = Entry{
+			Type: ListValue,
+			List: make([]string, 0, len(elements)),
+		}
+	} else if entry.Type != ListValue {
+		return 0, ErrWrongType
+	}
+
+	// Prepends each argument individually
+	// LPUSH k a b -> b a
+	newList := make([]string, len(elements)+len(entry.List))
+
+	for i, element := range elements {
+		newList[len(elements)-1-i] = element
+	}
+
+	copy(newList[len(elements):], entry.List)
+
+	entry.List = newList
+	s.data[key] = entry
+
+	return len(entry.List), nil
+}
+
 // LRange returns a copy of the list elements in the inclusive range.
 // Negative indexes are counted from the end of the list.
 func (s *Store) LRange(
@@ -205,6 +242,29 @@ func (s *Store) LRange(
 	copy(result, entry.List[start:stop+1])
 
 	return result, nil
+}
+
+// LLen returns the number of elements in a list
+func (s *Store) LLen(key string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.data[key]
+	if !exists {
+		return 0, nil
+	}
+
+	if s.isExpiredEntry(entry) {
+		delete(s.data, key)
+		return 0, nil
+	}
+
+	if entry.Type != ListValue {
+		return 0, ErrWrongType
+	}
+
+	return len(entry.List), nil
+
 }
 
 func (s *Store) isExpiredLocked(key string) bool {
