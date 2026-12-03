@@ -361,3 +361,75 @@ func TestStoreLRangeIntegerBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreLPush(t *testing.T) {
+	s := NewStore()
+
+	length, err := s.LPush("list", "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if length != 3 {
+		t.Fatalf("LPush length = %d, want 3", length)
+	}
+
+	got, err := s.LRange("list", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"c", "b", "a"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LRange = %v, want %v", got, want)
+	}
+
+	length, err = s.LPush("list", "x", "y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if length != 5 {
+		t.Fatalf("LPush length = %d, want 5", length)
+	}
+
+	got, err = s.LRange("list", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want = []string{"y", "x", "c", "b", "a"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LRange = %v, want %v", got, want)
+	}
+}
+
+func TestStoreLLen(t *testing.T) {
+	s := NewStore()
+
+	length, err := s.LLen("missing")
+	if err != nil || length != 0 {
+		t.Fatalf("LLen missing = %d, %v; want 0, nil", length, err)
+	}
+
+	_, err = s.RPush("list", "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	length, err = s.LLen("list")
+	if err != nil || length != 3 {
+		t.Fatalf("LLen = %d, %v; want 3, nil", length, err)
+	}
+}
+
+func TestStoreLPushLLenWrongType(t *testing.T) {
+	s := NewStore()
+	s.Set("string", "value", time.Time{})
+
+	if _, err := s.LPush("string", "a"); err != ErrWrongType {
+		t.Fatalf("LPush error = %v, want %v", err, ErrWrongType)
+	}
+
+	if _, err := s.LLen("string"); err != ErrWrongType {
+		t.Fatalf("LLen error = %v, want %v", err, ErrWrongType)
+	}
+}
