@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,13 +20,16 @@ func startServer(t *testing.T) string {
 		t.Fatal(err)
 	}
 	store := NewStore()
+	server := NewServer(store)
+
+	go server.Run()
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go handleConn(conn, store)
+			go handleConn(conn, server)
 		}
 	}()
 	t.Cleanup(func() { ln.Close() })
@@ -202,6 +206,9 @@ func TestIntegrationMalformedClosesConnection(t *testing.T) {
 	c := dial(t, startServer(t))
 	c.conn.SetDeadline(time.Now().Add(5 * time.Second))
 	io.WriteString(c.conn, "+not-a-command\r\n")
+	if got, err := c.r.ReadString('\n'); err != nil || got != "-ERR Protocol error\r\n" {
+		t.Fatalf("first read = %q, %v; want protocol error reply", got, err)
+	}
 	if _, err := c.r.ReadString('\n'); err == nil {
 		t.Fatal("expected connection to be closed")
 	}
@@ -279,5 +286,152 @@ func TestIntegrationLists(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIntegrationTransaction(t *testing.T) {
+	c := dial(t, startServer(t))
+	steps := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"EXEC"}, "-ERR EXEC without MULTI\r\n"},
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"MULTI"}, "-ERR MULTI calls can not be nested\r\n"},
+		{[]string{"SET", "a", "1"}, "+QUEUED\r\n"},
+		{[]string{"RPUSH", "l", "x"}, "+QUEUED\r\n"},
+		{[]string{"EXEC"}, "*2\r\n+OK\r\n:1\r\n"},
+		{[]string{"EXEC"}, "-ERR EXEC without MULTI\r\n"},
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"EXEC"}, "*0\r\n"},
+	}
+	for i, st := range steps {
+		if got := c.cmd(st.args...); got != st.want {
+			t.Fatalf("step %d %v: got %q, want %q", i, st.args, got, st.want)
+		}
+	}
+}
+
+func TestIntegrationTransactionStateIsPerConnection(t *testing.T) {
+	addr := startServer(t)
+	a, b := dial(t, addr), dial(t, addr)
+
+	a.cmd("MULTI")
+	if got := a.cmd("SET", "k", "from-a"); got != "+QUEUED\r\n" {
+		t.Fatalf("A SET = %q", got)
+	}
+	if got := b.cmd("SET", "k", "from-b"); got != "+OK\r\n" {
+		t.Fatalf("B SET = %q (B must not be in A's transaction)", got)
+	}
+	if got := b.cmd("GET", "k"); got != "$6\r\nfrom-b\r\n" {
+		t.Fatalf("B GET before EXEC = %q (A's SET ran early)", got)
+	}
+
+	if got := a.cmd("EXEC"); got != "*1\r\n+OK\r\n" {
+		t.Fatalf("A EXEC = %q", got)
+	}
+	if got := b.cmd("GET", "k"); got != "$6\r\nfrom-a\r\n" {
+		t.Fatalf("B GET after EXEC = %q", got)
+	}
+}
+
+func TestIntegrationDiscard(t *testing.T) {
+	c := dial(t, startServer(t))
+	steps := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"SET", "a", "1"}, "+OK\r\n"},
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"SET", "a", "2"}, "+QUEUED\r\n"},
+		{[]string{"DISCARD"}, "+OK\r\n"},
+		{[]string{"GET", "a"}, "$1\r\n1\r\n"},
+		{[]string{"DISCARD"}, "-ERR DISCARD without MULTI\r\n"},
+		{[]string{"EXEC"}, "-ERR EXEC without MULTI\r\n"},
+	}
+	for i, st := range steps {
+		if got := c.cmd(st.args...); got != st.want {
+			t.Fatalf("step %d %v: got %q, want %q", i, st.args, got, st.want)
+		}
+	}
+}
+
+func TestIntegrationIncr(t *testing.T) {
+	c := dial(t, startServer(t))
+	steps := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"INCR", "c"}, ":1\r\n"},
+		{[]string{"INCR", "c"}, ":2\r\n"},
+		{[]string{"GET", "c"}, "$1\r\n2\r\n"},
+		{[]string{"SET", "s", "abc"}, "+OK\r\n"},
+		{[]string{"INCR", "s"}, "-ERR value is not an integer or out of range\r\n"},
+		{[]string{"RPUSH", "l", "x"}, ":1\r\n"},
+		{[]string{"INCR", "l"}, "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"},
+		{[]string{"INCR"}, "-ERR wrong number of arguments for 'incr' command\r\n"},
+	}
+	for i, st := range steps {
+		if got := c.cmd(st.args...); got != st.want {
+			t.Fatalf("step %d %v: got %q, want %q", i, st.args, got, st.want)
+		}
+	}
+}
+
+// Several clients INCR the same key at once: every reply must be a distinct
+// value and the final count must equal the total number of increments.
+func TestIntegrationConcurrentIncr(t *testing.T) {
+	const clients, perClient = 8, 200
+	addr := startServer(t)
+
+	conns := make([]net.Conn, clients)
+	for i := range conns {
+		conns[i] = dial(t, addr).conn
+	}
+
+	replies := make(chan string, clients*perClient)
+	errs := make(chan error, clients)
+	var wg sync.WaitGroup
+	for _, conn := range conns {
+		wg.Add(1)
+		go func(conn net.Conn) {
+			defer wg.Done()
+			conn.SetDeadline(time.Now().Add(10 * time.Second))
+			r := bufio.NewReader(conn)
+			for range perClient {
+				if _, err := io.WriteString(conn, encodeCmd("INCR", "counter")); err != nil {
+					errs <- err
+					return
+				}
+				line, err := r.ReadString('\n')
+				if err != nil {
+					errs <- err
+					return
+				}
+				replies <- line
+			}
+		}(conn)
+	}
+	wg.Wait()
+	close(errs)
+	close(replies)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	seen := make(map[string]bool, clients*perClient)
+	for line := range replies {
+		if seen[line] {
+			t.Fatalf("duplicate INCR reply %q: two increments saw the same value", line)
+		}
+		seen[line] = true
+	}
+	if len(seen) != clients*perClient {
+		t.Fatalf("got %d replies, want %d", len(seen), clients*perClient)
+	}
+
+	want := fmt.Sprintf("%d", clients*perClient)
+	if got := dial(t, addr).cmd("GET", "counter"); got != fmt.Sprintf("$%d\r\n%s\r\n", len(want), want) {
+		t.Fatalf("final GET = %q, want %s", got, want)
 	}
 }

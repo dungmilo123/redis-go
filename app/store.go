@@ -281,50 +281,21 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	return popped, nil
 }
 
+// StartBLPop tries an immediate pop, else registers a waiter
 func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, key := range keys {
-		entry, exists := s.data[key]
-
-		if !exists {
-			continue
-		}
-
-		if s.isExpiredEntry(entry){
-			delete(s.data, key)
-			continue
-		}
-
-		if entry.Type != ListValue {
-			return BLPopResult{}, false, nil, ErrWrongType
-		}
-
-		if len(entry.List) == 0 {
-			continue
-		}
-
-		result := BLPopResult{
-			Key: key,
-			Value: entry.List[0],
-		}
-
-		entry.List = entry.List[1:]
-
-		if len(entry.List) == 0 {
-			delete(s.data,key)
-		} else {
-			s.data[key] = entry
-		}
-		return result, true, nil, nil
+	result, found, err := s.tryPopLocked(keys)
+	if err != nil || found {
+		return result, found, nil, err
 	}
 
 	// No element, register a waiter
 	waiter := &Waiter{
 		notify: make(chan struct{}),
-		keys: append([]string(nil), keys...),
-		state: waiterWaiting,
+		keys:   append([]string(nil), keys...),
+		state:  waiterWaiting,
 	}
 
 	for _, key := range keys {
@@ -334,7 +305,9 @@ func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	return BLPopResult{}, false, waiter, nil
 }
 
-func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time,) (BLPopResult, bool) {
+// WaitBLPop blocks until the waiter is served or the deadline passes
+// Zero deadline means wait forever
+func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time) (BLPopResult, bool) {
 	if deadline.IsZero() {
 		<-waiter.notify
 		return waiter.result, true
@@ -349,9 +322,9 @@ func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time,) (BLPopResult, boo
 	defer timer.Stop()
 
 	select {
-	case <- waiter.notify:
+	case <-waiter.notify:
 		return waiter.result, true
-	case <- timer.C:
+	case <-timer.C:
 		return s.cancelWaiter(waiter)
 	}
 }
@@ -366,6 +339,29 @@ func (s *Store) cancelWaiter(waiter *Waiter) (BLPopResult, bool) {
 	waiter.state = waiterCancelled
 	s.removeWaiterLocked(waiter)
 	return BLPopResult{}, false
+}
+
+// CancelWaiter abandons a registered waiter. Safe on a served waiter
+// Used defensively by the batch executor
+func (s *Store) CancelWaiter(waiter *Waiter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if waiter.state == waiterServed {
+		return
+	}
+	waiter.state = waiterCancelled
+	s.removeWaiterLocked(waiter)
+	return
+}
+
+// TryBLPop pops immediately, never registers a waiter
+// Used for BLPOP inside MULTI/EXEC, where blocking is not allowed
+func (s *Store) TryBLPop(keys []string) (BLPopResult, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.tryPopLocked(keys)
 }
 
 func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
@@ -565,4 +561,34 @@ func (s *Store) serveWaitersLocked(key string, entry *Entry) {
 		// Wake its goroutine
 		close(waiter.notify)
 	}
+}
+
+// tryPopLocked attempts an immediate pop from first key with elements
+func (s *Store) tryPopLocked(keys []string) (BLPopResult, bool, error) {
+	for _, key := range keys {
+		entry, exists := s.data[key]
+		if !exists {
+			continue
+		}
+		if s.isExpiredEntry(entry) {
+			delete(s.data, key)
+			continue
+		}
+		if entry.Type != ListValue {
+			return BLPopResult{}, false, ErrWrongType
+		}
+		if len(entry.List) == 0 {
+			continue
+		}
+
+		result := BLPopResult{Key: key, Value: entry.List[0]}
+		entry.List = entry.List[1:]
+		if len(entry.List) == 0 {
+			delete(s.data, key)
+		} else {
+			s.data[key] = entry
+		}
+		return result, true, nil
+	}
+	return BLPopResult{}, false, nil
 }

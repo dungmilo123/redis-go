@@ -233,12 +233,12 @@ func handleBLPop(store *Store, args []string) CommandResult {
 		)}
 	}
 
-	timeout, err := parseBLPopTimeout(args[len(args) - 1])
+	timeout, err := parseBLPopTimeout(args[len(args)-1])
 	if err != nil {
 		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
-	keys := args[:len(args) - 1]
+	keys := args[:len(args)-1]
 
 	result, found, waiter, err := store.StartBLPop(keys)
 	if err != nil {
@@ -277,7 +277,6 @@ func parseBLPopTimeout(arg string) (time.Duration, error) {
 	}
 	return timeout, nil
 }
-
 
 func handleIncr(store *Store, args []string) RESPValue {
 	if len(args) != 1 {

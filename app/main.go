@@ -11,6 +11,7 @@ import (
 func handleConn(conn net.Conn, server *Server) {
 	defer conn.Close()
 
+	session := NewSession(server)
 	r := bufio.NewReader(conn)
 
 	for {
@@ -25,8 +26,7 @@ func handleConn(conn net.Conn, server *Server) {
 			return
 		}
 
-		result := server.Submit(args)
-		response := server.Await(result)
+		response := session.ProcessCommand(args)
 
 		if err := writeRESP(conn, response); err != nil {
 			return
