@@ -8,48 +8,39 @@ import (
 	"time"
 )
 
-func executeCommand(store *Store, args []string) RESPValue {
+func executeCommand(store *Store, args []string) CommandResult {
 	if len(args) == 0 {
-		return ErrorValue("ERR empty command")
+		return CommandResult{Response: ErrorValue("ERR empty command")}
 	}
 
 	command := strings.ToUpper(args[0])
 
 	switch command {
 	case "PING":
-		return handlePing(args[1:])
-
+		return CommandResult{Response: handlePing(args[1:])}
 	case "ECHO":
-		return handleEcho(args[1:])
-
+		return CommandResult{Response: handleEcho(args[1:])}
 	case "SET":
-		return handleSet(store, args[1:])
-
+		return CommandResult{Response: handleSet(store, args[1:])}
 	case "GET":
-		return handleGet(store, args[1:])
-
+		return CommandResult{Response: handleGet(store, args[1:])}
 	case "RPUSH":
-		return handleRPush(store, args[1:])
-
+		return CommandResult{Response: handleRPush(store, args[1:])}
 	case "LPUSH":
-		return handleLPush(store, args[1:])
-
+		return CommandResult{Response: handleLPush(store, args[1:])}
 	case "LPOP":
-		return handleLPop(store, args[1:])
-
+		return CommandResult{Response: handleLPop(store, args[1:])}
 	case "LRANGE":
-		return handleLRange(store, args[1:])
-
+		return CommandResult{Response: handleLRange(store, args[1:])}
 	case "LLEN":
-		return handleLLen(store, args[1:])
-
+		return CommandResult{Response: handleLLen(store, args[1:])}
 	case "BLPOP":
 		return handleBLPop(store, args[1:])
-
+	case "INCR":
+		return CommandResult{Response: handleIncr(store, args[1:])}
 	default:
-		return ErrorValue(
-			fmt.Sprintf("ERR unknown command '%s'", args[0]),
-		)
+		return CommandResult{Response: ErrorValue(
+			fmt.Sprintf("ERR unknown command '%s'", args[0]))}
 	}
 }
 
@@ -234,50 +225,68 @@ func handleLPop(store *Store, args []string) RESPValue {
 	}
 }
 
-func handleBLPop(store *Store, args []string) RESPValue {
+// handleBLPop never blocks. If nothing is available, it returns a registered waiter plus the absolute deadline, the connection gorountine does the waiting
+func handleBLPop(store *Store, args []string) CommandResult {
 	if len(args) < 2 {
-		return ErrorValue(
+		return CommandResult{Response: ErrorValue(
 			"ERR wrong number of arguments for 'blpop' command",
-		)
+		)}
 	}
 
-	// The final argument is the timeout
-	timeoutArg := args[len(args)-1]
-
-	seconds, err := strconv.ParseFloat(timeoutArg, 64)
-	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
-		return ErrorValue("ERR timeout is not a float or out of range")
-	}
-
-	if seconds < 0 {
-		return ErrorValue("ERR timeout is negative")
-	}
-
-	maxDuration := time.Duration(1<<63 - 1)
-	if seconds >= float64(maxDuration)/float64(time.Second) {
-		return ErrorValue("ERR timeout is not a float or out of range")
-	}
-
-	timeout := time.Duration(seconds * float64(time.Second))
-
-	// A positive timeout smaller than one nanosecond must not accidentally become an infinite timeout
-	if seconds > 0 && timeout == 0 {
-		timeout = time.Nanosecond
+	timeout, err := parseBLPopTimeout(args[len(args)-1])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
 	keys := args[:len(args)-1]
 
-	result, found, err := store.BLPop(keys, timeout)
+	result, found, waiter, err := store.StartBLPop(keys)
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+	if found {
+		return CommandResult{Response: ArrayValue(
+			Bulk(result.Key), Bulk(result.Value),
+		)}
+	}
+
+	// Zero deadline == wait forever. Otherwise compute the absolute deadline now, so any scheduling delay between registering the waiter and calling WaitBLPop does not extend the effective timeout
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+
+	return CommandResult{Waiter: waiter, Deadline: deadline}
+}
+
+func parseBLPopTimeout(arg string) (time.Duration, error) {
+	seconds, err := strconv.ParseFloat(arg, 64)
+	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return 0, fmt.Errorf("ERR timeout is not a float or out of range")
+	}
+	if seconds < 0 {
+		return 0, fmt.Errorf("ERR timeout is negative")
+	}
+	maxDuration := time.Duration(1<<63 - 1)
+	if seconds >= float64(maxDuration)/float64(time.Second) {
+		return 0, fmt.Errorf("ERR timeout is not a float or out of range")
+	}
+	timeout := time.Duration(seconds * float64(time.Second))
+	if seconds > 0 && timeout == 0 {
+		timeout = time.Nanosecond
+	}
+	return timeout, nil
+}
+
+func handleIncr(store *Store, args []string) RESPValue {
+	if len(args) != 1 {
+		return ErrorValue(
+			"ERR wrong number of arguments for 'incr' command",
+		)
+	}
+	result, err := store.Incr(args[0])
 	if err != nil {
 		return ErrorValue(err.Error())
 	}
-
-	if !found {
-		return NullArrayValue()
-	}
-
-	return ArrayValue(
-		Bulk(result.Key),
-		Bulk(result.Value),
-	)
+	return IntegerValue(result)
 }

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestExecuteCommand(t *testing.T) {
+func TestRun(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
@@ -36,11 +36,14 @@ func TestExecuteCommand(t *testing.T) {
 		{"lpush missing element", []string{"LPUSH", "k"}, ErrorValue("ERR wrong number of arguments for 'lpush' command")},
 		{"llen no args", []string{"LLEN"}, ErrorValue("ERR wrong number of arguments for 'llen' command")},
 		{"llen too many", []string{"LLEN", "k", "extra"}, ErrorValue("ERR wrong number of arguments for 'llen' command")},
+		{"incr no args", []string{"INCR"}, ErrorValue("ERR wrong number of arguments for 'incr' command")},
+		{"incr too many args", []string{"INCR", "k", "extra"}, ErrorValue("ERR wrong number of arguments for 'incr' command")},
+		{"incr lowercase", []string{"incr", "k"}, IntegerValue(1)},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := executeCommand(NewStore(), tt.args)
+			got := run(NewStore(), tt.args)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
@@ -70,7 +73,7 @@ func TestExecuteSetGetSequence(t *testing.T) {
 	}
 
 	for i, st := range steps {
-		got := executeCommand(s, st.args)
+		got := run(s, st.args)
 		if !reflect.DeepEqual(got, st.want) {
 			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
 		}
@@ -80,14 +83,14 @@ func TestExecuteSetGetSequence(t *testing.T) {
 func TestExecuteSetPXExpires(t *testing.T) {
 	s := NewStore()
 
-	got := executeCommand(s, []string{"SET", "k", "v", "PX", "20"})
+	got := run(s, []string{"SET", "k", "v", "PX", "20"})
 	if !reflect.DeepEqual(got, Simple("OK")) {
 		t.Fatalf("SET = %+v", got)
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if reflect.DeepEqual(executeCommand(s, []string{"GET", "k"}), NullBulk()) {
+		if reflect.DeepEqual(run(s, []string{"GET", "k"}), NullBulk()) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -115,7 +118,7 @@ func TestExecuteRPushLRangeSequence(t *testing.T) {
 	}
 
 	for i, st := range steps {
-		got := executeCommand(s, st.args)
+		got := run(s, st.args)
 		if !reflect.DeepEqual(got, st.want) {
 			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
 		}
@@ -126,7 +129,7 @@ func TestExecuteWrongType(t *testing.T) {
 	s := NewStore()
 
 	// Create a string key.
-	executeCommand(s, []string{"SET", "string", "value"})
+	run(s, []string{"SET", "string", "value"})
 
 	want := ErrorValue(
 		"WRONGTYPE Operation against a key holding the wrong kind of value",
@@ -142,11 +145,11 @@ func TestExecuteWrongType(t *testing.T) {
 	}
 
 	// Create a list key.
-	executeCommand(s, []string{"RPUSH", "list", "a"})
+	run(s, []string{"RPUSH", "list", "a"})
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := executeCommand(s, tt.args)
+			got := run(s, tt.args)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %+v, want %+v", got, want)
 			}
@@ -154,13 +157,13 @@ func TestExecuteWrongType(t *testing.T) {
 	}
 
 	// RPUSH on an existing list should append successfully.
-	got := executeCommand(s, []string{"RPUSH", "list", "b"})
+	got := run(s, []string{"RPUSH", "list", "b"})
 	if !reflect.DeepEqual(got, IntegerValue(2)) {
 		t.Fatalf("RPUSH = %+v, want integer 2", got)
 	}
 
 	// LRANGE on an existing list should return its elements.
-	got = executeCommand(s, []string{"LRANGE", "list", "0", "-1"})
+	got = run(s, []string{"LRANGE", "list", "0", "-1"})
 	expected := ArrayValue(Bulk("a"), Bulk("b"))
 
 	if !reflect.DeepEqual(got, expected) {
@@ -171,18 +174,18 @@ func TestExecuteWrongType(t *testing.T) {
 func TestExecuteSetOverwritesList(t *testing.T) {
 	s := NewStore()
 
-	executeCommand(s, []string{"RPUSH", "k", "a", "b"})
+	run(s, []string{"RPUSH", "k", "a", "b"})
 
-	if got := executeCommand(s, []string{"SET", "k", "hello"}); !reflect.DeepEqual(got, Simple("OK")) {
+	if got := run(s, []string{"SET", "k", "hello"}); !reflect.DeepEqual(got, Simple("OK")) {
 		t.Fatalf("SET = %+v", got)
 	}
 
-	if got := executeCommand(s, []string{"GET", "k"}); !reflect.DeepEqual(got, Bulk("hello")) {
+	if got := run(s, []string{"GET", "k"}); !reflect.DeepEqual(got, Bulk("hello")) {
 		t.Fatalf("GET = %+v", got)
 	}
 
 	want := ErrorValue("WRONGTYPE Operation against a key holding the wrong kind of value")
-	if got := executeCommand(s, []string{"LRANGE", "k", "0", "-1"}); !reflect.DeepEqual(got, want) {
+	if got := run(s, []string{"LRANGE", "k", "0", "-1"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("LRANGE = %+v, want %+v", got, want)
 	}
 }
@@ -206,10 +209,125 @@ func TestExecuteLPushLLenSequence(t *testing.T) {
 	}
 
 	for i, st := range steps {
-		got := executeCommand(s, st.args)
+		got := run(s, st.args)
 		if !reflect.DeepEqual(got, st.want) {
 			t.Fatalf("step %d %v: got %+v, want %+v",
 				i, st.args, got, st.want)
 		}
 	}
+}
+
+func TestExecuteIncrSequence(t *testing.T) {
+	s := NewStore()
+
+	steps := []struct {
+		args []string
+		want RESPValue
+	}{
+		{[]string{"INCR", "counter"}, IntegerValue(1)},
+		{[]string{"GET", "counter"}, Bulk("1")},
+		{[]string{"INCR", "counter"}, IntegerValue(2)},
+		{[]string{"INCR", "counter"}, IntegerValue(3)},
+		{[]string{"GET", "counter"}, Bulk("3")},
+
+		// INCR should work with an existing integer value.
+		{[]string{"SET", "counter", "41"}, Simple("OK")},
+		{[]string{"INCR", "counter"}, IntegerValue(42)},
+		{[]string{"GET", "counter"}, Bulk("42")},
+
+		// Negative values are valid integers.
+		{[]string{"SET", "negative", "-10"}, Simple("OK")},
+		{[]string{"INCR", "negative"}, IntegerValue(-9)},
+		{[]string{"GET", "negative"}, Bulk("-9")},
+	}
+
+	for i, step := range steps {
+		got := run(s, step.args)
+		if !reflect.DeepEqual(got, step.want) {
+			t.Fatalf(
+				"step %d %v: got %+v, want %+v",
+				i, step.args, got, step.want,
+			)
+		}
+	}
+}
+
+func TestExecuteIncrInvalidValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{"alphabetic", "hello"},
+		{"decimal", "1.5"},
+		{"empty", ""},
+		{"positive overflow", "9223372036854775808"},
+		{"negative overflow", "-9223372036854775809"},
+	}
+
+	want := ErrorValue("ERR value is not an integer or out of range")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+
+			run(s, []string{"SET", "counter", tt.value})
+
+			got := run(s, []string{"INCR", "counter"})
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("INCR = %+v, want %+v", got, want)
+			}
+
+			// Failed INCR must leave the original value untouched.
+			got = run(s, []string{"GET", "counter"})
+			expected := Bulk(tt.value)
+
+			if !reflect.DeepEqual(got, expected) {
+				t.Fatalf("GET after failed INCR = %+v, want %+v",
+					got, expected)
+			}
+		})
+	}
+}
+
+func TestExecuteIncrOverflow(t *testing.T) {
+	s := NewStore()
+
+	run(s, []string{
+		"SET", "counter", "9223372036854775807",
+	})
+
+	want := ErrorValue("ERR value is not an integer or out of range")
+
+	got := run(s, []string{"INCR", "counter"})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("INCR = %+v, want %+v", got, want)
+	}
+
+	// Overflow must not modify the stored value.
+	got = run(s, []string{"GET", "counter"})
+	expected := Bulk("9223372036854775807")
+
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("GET after overflow = %+v, want %+v", got, expected)
+	}
+}
+
+func TestExecuteIncrWrongType(t *testing.T) {
+	s := NewStore()
+
+	run(s, []string{"RPUSH", "list", "a", "b"})
+
+	want := ErrorValue(
+		"WRONGTYPE Operation against a key holding the wrong kind of value",
+	)
+
+	got := run(s, []string{"INCR", "list"})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("INCR = %+v, want %+v", got, want)
+	}
+}
+
+// run executes one command and returns just its reply
+func run(s *Store, args []string) RESPValue {
+	return executeCommand(s, args).Response
 }

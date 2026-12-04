@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"math"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -22,6 +24,10 @@ const (
 
 var ErrWrongType = errors.New(
 	"WRONGTYPE Operation against a key holding the wrong kind of value",
+)
+
+var ErrNotIntegerOrOutOfRange = errors.New(
+	"ERR value is not an integer or out of range",
 )
 
 type BLPopResult struct {
@@ -275,50 +281,17 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	return popped, nil
 }
 
-func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
+// StartBLPop tries an immediate pop, else registers a waiter
+func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	// Check all keys in their original argument order
-	for _, key := range keys {
-		entry, exists := s.data[key]
-
-		if !exists {
-			continue
-		}
-
-		if s.isExpiredEntry(entry) {
-			delete(s.data, key)
-			continue
-		}
-
-		if entry.Type != ListValue {
-			s.mu.Unlock()
-			return BLPopResult{}, false, ErrWrongType
-		}
-
-		if len(entry.List) == 0 {
-			continue
-		}
-
-		result := BLPopResult{
-			Key:   key,
-			Value: entry.List[0],
-		}
-
-		entry.List = entry.List[1:]
-
-		if len(entry.List) == 0 {
-			delete(s.data, key)
-		} else {
-			s.data[key] = entry
-		}
-
-		s.mu.Unlock()
-		return result, true, nil
+	result, found, err := s.tryPopLocked(keys)
+	if err != nil || found {
+		return result, found, nil, err
 	}
 
-	// All requested list are empty
-	// Register one waiter against every key
+	// No element, register a waiter
 	waiter := &Waiter{
 		notify: make(chan struct{}),
 		keys:   append([]string(nil), keys...),
@@ -329,80 +302,79 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 		s.waiters[key] = append(s.waiters[key], waiter)
 	}
 
-	s.mu.Unlock()
+	return BLPopResult{}, false, waiter, nil
+}
 
-	// Timeout == 0 means wait indefinitely
-	if timeout == 0 {
+// WaitBLPop blocks until the waiter is served or the deadline passes
+// Zero deadline means wait forever
+func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time) (BLPopResult, bool) {
+	if deadline.IsZero() {
 		<-waiter.notify
-		return waiter.result, true, nil
+		return waiter.result, true
 	}
 
-	timer := time.NewTimer(timeout)
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return s.cancelWaiter(waiter)
+	}
+
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 
 	select {
 	case <-waiter.notify:
-		return waiter.result, true, nil
-
+		return waiter.result, true
 	case <-timer.C:
-		s.mu.Lock()
-
-		// Notifications may have won the race with the timer
-		if waiter.state == waiterServed {
-			result := waiter.result
-			s.mu.Unlock()
-			return result, true, nil
-		}
-
-		waiter.state = waiterCancelled
-		s.removeWaiterLocked(waiter)
-
-		s.mu.Unlock()
-		return BLPopResult{}, false, nil
+		return s.cancelWaiter(waiter)
 	}
 }
 
-// LPop removes and returns up to count elements from the head of a list
-func (s *Store) LPop(key string, count int) ([]string, error) {
+func (s *Store) cancelWaiter(waiter *Waiter) (BLPopResult, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
-	if !exists {
-		return []string{}, nil
+	if waiter.state == waiterServed {
+		return waiter.result, true
 	}
+	waiter.state = waiterCancelled
+	s.removeWaiterLocked(waiter)
+	return BLPopResult{}, false
+}
 
-	if s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		return []string{}, nil
+// CancelWaiter abandons a registered waiter. Safe on a served waiter
+// Used defensively by the batch executor
+func (s *Store) CancelWaiter(waiter *Waiter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if waiter.state == waiterServed {
+		return
 	}
+	waiter.state = waiterCancelled
+	s.removeWaiterLocked(waiter)
+	return
+}
 
-	if entry.Type != ListValue {
-		return nil, ErrWrongType
+// TryBLPop pops immediately, never registers a waiter
+// Used for BLPOP inside MULTI/EXEC, where blocking is not allowed
+func (s *Store) TryBLPop(keys []string) (BLPopResult, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.tryPopLocked(keys)
+}
+
+func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, error) {
+	result, found, waiter, err := s.StartBLPop(keys)
+	if err != nil || found {
+		return result, found, err
 	}
-
-	if count <= 0 {
-		return []string{}, nil
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
 	}
-
-	n := min(count, len(entry.List))
-	if n == 0 {
-		delete(s.data, key)
-		return []string{}, nil
-	}
-
-	popped := make([]string, n)
-	copy(popped, entry.List[:n])
-
-	entry.List = entry.List[n:]
-
-	if len(entry.List) == 0 {
-		delete(s.data, key)
-	} else {
-		s.data[key] = entry
-	}
-
-	return popped, nil
+	result, found = s.WaitBLPop(waiter, deadline)
+	return result, found, nil
 }
 
 // LRange returns a copy of the list elements in the inclusive range.
@@ -480,6 +452,41 @@ func (s *Store) LLen(key string) (int, error) {
 
 }
 
+// Incr increment the integer value stored at key by 1 and return the new value
+func (s *Store) Incr(key string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.data[key]
+
+	if !exists || s.isExpiredEntry(entry) {
+		s.data[key] = Entry{
+			Type:  StringValue,
+			Value: "1",
+		}
+		return 1, nil
+	}
+
+	if entry.Type != StringValue {
+		return 0, ErrWrongType
+	}
+
+	value, err := strconv.ParseInt(entry.Value, 10, 64)
+	if err != nil {
+		return 0, ErrNotIntegerOrOutOfRange
+	}
+
+	if value == math.MaxInt64 {
+		return 0, ErrNotIntegerOrOutOfRange
+	}
+
+	value++
+	entry.Value = strconv.FormatInt(value, 10)
+	s.data[key] = entry
+
+	return value, nil
+}
+
 func (s *Store) isExpiredLocked(key string) bool {
 	entry, exists := s.data[key]
 	return exists && s.isExpiredEntry(entry)
@@ -554,4 +561,34 @@ func (s *Store) serveWaitersLocked(key string, entry *Entry) {
 		// Wake its goroutine
 		close(waiter.notify)
 	}
+}
+
+// tryPopLocked attempts an immediate pop from first key with elements
+func (s *Store) tryPopLocked(keys []string) (BLPopResult, bool, error) {
+	for _, key := range keys {
+		entry, exists := s.data[key]
+		if !exists {
+			continue
+		}
+		if s.isExpiredEntry(entry) {
+			delete(s.data, key)
+			continue
+		}
+		if entry.Type != ListValue {
+			return BLPopResult{}, false, ErrWrongType
+		}
+		if len(entry.List) == 0 {
+			continue
+		}
+
+		result := BLPopResult{Key: key, Value: entry.List[0]}
+		entry.List = entry.List[1:]
+		if len(entry.List) == 0 {
+			delete(s.data, key)
+		} else {
+			s.data[key] = entry
+		}
+		return result, true, nil
+	}
+	return BLPopResult{}, false, nil
 }
