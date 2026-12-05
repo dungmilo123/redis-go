@@ -6,6 +6,7 @@ type Session struct {
 	server  *Server
 	inMulti bool
 	queue   [][]string
+	abort   bool
 }
 
 func NewSession(server *Server) *Session {
@@ -27,30 +28,46 @@ func (sess *Session) ProcessCommand(args []string) RESPValue {
 		}
 		sess.inMulti = true
 		sess.queue = nil
+		sess.abort = false
 		return Simple("OK")
 
 	case "DISCARD":
 		if !sess.inMulti {
 			return ErrorValue("ERR DISCARD without MULTI")
 		}
-		sess.inMulti = false
-		sess.queue = nil
+		sess.resetSession()
 		return Simple("OK")
 
 	case "EXEC":
 		if !sess.inMulti {
 			return ErrorValue("ERR EXEC without MULTI")
 		}
-		reply := sess.server.SubmitBatch(sess.queue)
-		sess.inMulti = false
-		sess.queue = nil
+		dirty := sess.abort
+		curQueue := sess.queue
+		sess.resetSession()
+		// multi already have an error command
+		if dirty {
+			return ErrorValue("EXECABORT Transaction discarded because of previous errors.")
+		}
+		reply := sess.server.SubmitBatch(curQueue)
 		return reply
 
 	default:
 		if sess.inMulti {
+			respond, valid := checkCommand(args)
+			if !valid {
+				sess.abort = true
+				return respond
+			}
 			sess.queue = append(sess.queue, args)
 			return Simple("QUEUED")
 		}
 		return sess.server.Await(sess.server.Submit(args))
 	}
+}
+
+func (sess *Session) resetSession() {
+	sess.inMulti = false
+	sess.queue = nil
+	sess.abort = false
 }

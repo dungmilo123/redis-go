@@ -81,3 +81,33 @@ func TestSessionDiscard(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionQueueTimeErrorAbortsExec(t *testing.T) {
+	sess := NewSession(newTestServer(t))
+	steps := []struct {
+		args []string
+		want RESPValue
+	}{
+		{[]string{"MULTI"}, Simple("OK")},
+		{[]string{"SET", "a", "1"}, Simple("QUEUED")},
+		{[]string{"SET", "b"}, ErrorValue("ERR wrong number of arguments for 'set' command")},
+		{[]string{"FLY"}, ErrorValue("ERR unknown command 'FLY'")},
+		{[]string{"EXEC"}, ErrorValue("EXECABORT Transaction discarded because of previous errors.")},
+		{[]string{"GET", "a"}, NullBulk()},
+		// The abort must not leak into the next transaction.
+		{[]string{"MULTI"}, Simple("OK")},
+		{[]string{"SET", "a", "2"}, Simple("QUEUED")},
+		{[]string{"EXEC"}, ArrayValue(Simple("OK"))},
+		// DISCARD clears the flag too.
+		{[]string{"MULTI"}, Simple("OK")},
+		{[]string{"INCR"}, ErrorValue("ERR wrong number of arguments for 'incr' command")},
+		{[]string{"DISCARD"}, Simple("OK")},
+		{[]string{"MULTI"}, Simple("OK")},
+		{[]string{"EXEC"}, RESPValue{Type: Array, Array: []RESPValue{}}},
+	}
+	for i, st := range steps {
+		if got := sess.ProcessCommand(st.args); !reflect.DeepEqual(got, st.want) {
+			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
+		}
+	}
+}
