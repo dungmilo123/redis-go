@@ -435,3 +435,30 @@ func TestIntegrationConcurrentIncr(t *testing.T) {
 		t.Fatalf("final GET = %q, want %s", got, want)
 	}
 }
+
+func TestIntegrationTransactionErrors(t *testing.T) {
+	c := dial(t, startServer(t))
+	steps := []struct {
+		args []string
+		want string
+	}{
+		// Queue-time error: rejected at once, EXEC aborts and runs nothing.
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"SET", "x", "1"}, "+QUEUED\r\n"},
+		{[]string{"SET", "a"}, "-ERR wrong number of arguments for 'set' command\r\n"},
+		{[]string{"EXEC"}, "-EXECABORT Transaction discarded because of previous errors.\r\n"},
+		{[]string{"GET", "x"}, "$-1\r\n"},
+		// Run-time error: fills its slot, the other commands still run.
+		{[]string{"SET", "s", "abc"}, "+OK\r\n"},
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"INCR", "s"}, "+QUEUED\r\n"},
+		{[]string{"SET", "b", "1"}, "+QUEUED\r\n"},
+		{[]string{"EXEC"}, "*2\r\n-ERR value is not an integer or out of range\r\n+OK\r\n"},
+		{[]string{"GET", "b"}, "$1\r\n1\r\n"},
+	}
+	for i, st := range steps {
+		if got := c.cmd(st.args...); got != st.want {
+			t.Fatalf("step %d %v: got %q, want %q", i, st.args, got, st.want)
+		}
+	}
+}
