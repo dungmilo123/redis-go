@@ -329,5 +329,5 @@ func TestExecuteIncrWrongType(t *testing.T) {
 
 // run executes one command and returns just its reply
 func run(s *Store, args []string) RESPValue {
-	return executeCommand(s, args).Response
+	return executeCommand(s, args, false).Response
 }
