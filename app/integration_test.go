@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -460,5 +461,119 @@ func TestIntegrationTransactionErrors(t *testing.T) {
 		if got := c.cmd(st.args...); got != st.want {
 			t.Fatalf("step %d %v: got %q, want %q", i, st.args, got, st.want)
 		}
+	}
+}
+
+func TestIntegrationBLPopInsideExec(t *testing.T) {
+	addr := startServer(t)
+	c := dial(t, addr)
+
+	steps := []struct {
+		args []string
+		want string
+	}{
+		// Empty list: nil array in its slot, no waiting.
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"BLPOP", "queue", "0"}, "+QUEUED\r\n"},
+		{[]string{"EXEC"}, "*1\r\n*-1\r\n"},
+		// A leftover waiter would consume the next push; the list must keep it.
+		{[]string{"LPUSH", "queue", "v"}, ":1\r\n"},
+		{[]string{"LRANGE", "queue", "0", "-1"}, "*1\r\n$1\r\nv\r\n"},
+		// With data present the batch still pops it.
+		{[]string{"RPUSH", "jobs", "x"}, ":1\r\n"},
+		{[]string{"MULTI"}, "+OK\r\n"},
+		{[]string{"BLPOP", "jobs", "0"}, "+QUEUED\r\n"},
+		{[]string{"EXEC"}, "*1\r\n*2\r\n$4\r\njobs\r\n$1\r\nx\r\n"},
+	}
+	for i, st := range steps {
+		start := time.Now()
+		got := c.cmd(st.args...)
+		if st.args[0] == "EXEC" && time.Since(start) > 2*time.Second {
+			t.Fatalf("step %d %v: EXEC took %v; BLPOP must not block inside a transaction", i, st.args, time.Since(start))
+		}
+		if got != st.want {
+			t.Fatalf("step %d %v: got %q, want %q", i, st.args, got, st.want)
+		}
+	}
+}
+
+// readInt reads one RESP integer line, e.g. ":42\r\n".
+func readInt(r *bufio.Reader) (int64, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return 0, err
+	}
+	line = strings.TrimSuffix(line, "\r\n")
+	if !strings.HasPrefix(line, ":") {
+		return 0, fmt.Errorf("want an integer reply, got %q", line)
+	}
+	return strconv.ParseInt(line[1:], 10, 64)
+}
+
+func TestIntegrationExecIsAtomic(t *testing.T) {
+	const clients, perClient = 8, 100
+	addr := startServer(t)
+
+	errs := make(chan error, clients)
+	var wg sync.WaitGroup
+	for range clients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(20 * time.Second))
+			r := bufio.NewReader(conn)
+			for range perClient {
+				payload := encodeCmd("MULTI") + encodeCmd("INCR", "c") + encodeCmd("INCR", "c") + encodeCmd("EXEC")
+				if _, err := io.WriteString(conn, payload); err != nil {
+					errs <- err
+					return
+				}
+				for range 3 { // +OK, the two QUEUED INCRs run at EXEC
+					if _, err := r.ReadString('\n'); err != nil {
+						errs <- err
+						return
+					}
+				}
+				header, err := r.ReadString('\n')
+				if err != nil {
+					errs <- err
+					return
+				}
+				if header != "*2\r\n" {
+					errs <- fmt.Errorf("EXEC header %q, want *2", header)
+					return
+				}
+				first, err := readInt(r)
+				if err != nil {
+					errs <- err
+					return
+				}
+				second, err := readInt(r)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if second != first+1 {
+					errs <- fmt.Errorf("EXEC replied %d, %d; another client ran between the INCRs", first, second)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	want := fmt.Sprintf("%d", 2*clients*perClient)
+	if got := dial(t, addr).cmd("GET", "c"); got != fmt.Sprintf("$%d\r\n%s\r\n", len(want), want) {
+		t.Fatalf("final GET = %q, want %s", got, want)
 	}
 }

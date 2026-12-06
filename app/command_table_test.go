@@ -11,7 +11,7 @@ import (
 // handler's own message.
 func TestCommandTableMatchesExecutor(t *testing.T) {
 	for name := range commandToArity {
-		reply := executeCommand(NewStore(), []string{name}).Response
+		reply := executeCommand(NewStore(), []string{name}, false).Response
 		if reflect.DeepEqual(reply, ErrorValue(fmt.Sprintf("ERR unknown command '%s'", name))) {
 			t.Fatalf("%s is in commandToArity but executeCommand does not know it", name)
 		}
@@ -62,7 +62,7 @@ func TestCommandTableMatchesExecutor(t *testing.T) {
 		if ok {
 			t.Fatalf("%v: checkCommand accepted a wrong number of arguments", args)
 		}
-		if got := executeCommand(NewStore(), args).Response; !reflect.DeepEqual(got, want) {
+		if got := executeCommand(NewStore(), args, false).Response; !reflect.DeepEqual(got, want) {
 			t.Fatalf("%v: table says %+v, handler says %+v", args, want, got)
 		}
 	}

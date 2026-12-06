@@ -35,7 +35,7 @@ func (s *Server) Run() {
 			request.Reply <- s.executeBatch(request.Batch)
 			continue
 		}
-		request.Reply <- executeCommand(s.store, request.Args)
+		request.Reply <- executeCommand(s.store, request.Args, false)
 	}
 }
 
@@ -59,7 +59,7 @@ func (s *Server) SubmitBatch(queue [][]string) RESPValue {
 func (s *Server) executeBatch(queue [][]string) CommandResult {
 	replies := make([]RESPValue, 0, len(queue))
 	for _, command := range queue {
-		result := executeCommand(s.store, command)
+		result := executeCommand(s.store, command, true)
 		replies = append(replies, result.Response)
 	}
 	return CommandResult{Response: ArrayValue(replies...)}

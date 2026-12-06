@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func executeCommand(store *Store, args []string) CommandResult {
+func executeCommand(store *Store, args []string, isInBatchMode bool) CommandResult {
 	if len(args) == 0 {
 		return CommandResult{Response: ErrorValue("ERR empty command")}
 	}
@@ -35,7 +35,7 @@ func executeCommand(store *Store, args []string) CommandResult {
 	case "LLEN":
 		return CommandResult{Response: handleLLen(store, args[1:])}
 	case "BLPOP":
-		return handleBLPop(store, args[1:])
+		return handleBLPop(store, args[1:], isInBatchMode)
 	case "INCR":
 		return CommandResult{Response: handleIncr(store, args[1:])}
 	default:
@@ -226,7 +226,7 @@ func handleLPop(store *Store, args []string) RESPValue {
 }
 
 // handleBLPop never blocks. If nothing is available, it returns a registered waiter plus the absolute deadline, the connection gorountine does the waiting
-func handleBLPop(store *Store, args []string) CommandResult {
+func handleBLPop(store *Store, args []string, isInBatchMode bool) CommandResult {
 	if len(args) < 2 {
 		return CommandResult{Response: ErrorValue(
 			"ERR wrong number of arguments for 'blpop' command",
@@ -240,6 +240,19 @@ func handleBLPop(store *Store, args []string) CommandResult {
 
 	keys := args[:len(args)-1]
 
+	// inBatchMode, so the BLPOP will try and return immediately, no waiter
+	if isInBatchMode {
+		result, found, err := store.TryBLPop(keys)
+		if err != nil {
+			return CommandResult{Response: ErrorValue(err.Error())}
+		}
+		if !found {
+			return CommandResult{Response: NullArrayValue()}
+		}
+		return CommandResult{Response: ArrayValue(
+			Bulk(result.Key), Bulk(result.Value),
+		)}
+	}
 	result, found, waiter, err := store.StartBLPop(keys)
 	if err != nil {
 		return CommandResult{Response: ErrorValue(err.Error())}
