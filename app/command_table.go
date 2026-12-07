@@ -18,17 +18,20 @@ type commandEntry struct {
 // queue-time validation. The transaction verbs (MULTI, DISCARD, EXEC, WATCH,
 // UNWATCH) live in Session.ProcessCommand and are deliberately absent here.
 var commandTable = map[string]commandEntry{
-	"PING":   {arity: -1, run: handlePing},
-	"ECHO":   {arity: 2, run: handleEcho},
-	"SET":    {arity: -3, run: handleSet},
-	"GET":    {arity: 2, run: handleGet},
-	"RPUSH":  {arity: -3, run: handleRPush},
-	"LPUSH":  {arity: -3, run: handleLPush},
-	"LPOP":   {arity: -2, run: handleLPop},
-	"LRANGE": {arity: 4, run: handleLRange},
-	"LLEN":   {arity: 2, run: handleLLen},
-	"BLPOP":  {arity: -3, run: handleBLPop},
-	"INCR":   {arity: 2, run: handleIncr},
+	"PING":      {arity: -1, run: handlePing},
+	"ECHO":      {arity: 2, run: handleEcho},
+	"SET":       {arity: -3, run: handleSet},
+	"GET":       {arity: 2, run: handleGet},
+	"RPUSH":     {arity: -3, run: handleRPush},
+	"LPUSH":     {arity: -3, run: handleLPush},
+	"LPOP":      {arity: -2, run: handleLPop},
+	"LRANGE":    {arity: 4, run: handleLRange},
+	"LLEN":      {arity: 2, run: handleLLen},
+	"BLPOP":     {arity: -3, run: handleBLPop},
+	"INCR":      {arity: 2, run: handleIncr},
+	"SADD":      {arity: -3, run: handleSAdd},
+	"SISMEMBER": {arity: 3, run: handleSIsMember},
+	"SREM":      {arity: -3, run: handleSRem},
 }
 
 func lookupCommand(name string) (commandEntry, bool) {

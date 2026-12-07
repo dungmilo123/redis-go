@@ -22,6 +22,7 @@ const (
 const (
 	StringValue StoredValueType = iota
 	ListValue
+	SetValue
 )
 
 var ErrWrongType = errors.New(
@@ -48,6 +49,7 @@ type Entry struct {
 	Type      StoredValueType
 	Value     string
 	List      []string
+	Set       map[string]struct{}
 	ExpiresAt time.Time
 }
 
@@ -640,4 +642,76 @@ func (s *Store) SnapshotChanged(snapshot map[string]uint64) bool {
 	}
 
 	return false
+}
+
+func (s *Store) SAdd(key string, members ...string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.peekEntryLocked(key)
+	if !exists {
+		entry = Entry{
+			Type: SetValue,
+			Set:  make(map[string]struct{}, len(members)),
+		}
+	} else if entry.Type != SetValue {
+		return 0, ErrWrongType
+	}
+
+	added := 0
+	for _, member := range members {
+		if _, exists := entry.Set[member]; !exists {
+			entry.Set[member] = struct{}{}
+			added++
+		}
+	}
+	s.putEntryLocked(key, entry)
+
+	return added, nil
+}
+
+func (s *Store) SIsMember(key string, member string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.liveEntryLocked(key)
+	if !exists {
+		return false, nil
+	}
+
+	if entry.Type != SetValue {
+		return false, ErrWrongType
+	}
+
+	_, exists = entry.Set[member]
+	return exists, nil
+}
+
+func (s *Store) SRem(key string, members ...string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.liveEntryLocked(key)
+	if !exists {
+		return 0, nil
+	}
+	if entry.Type != SetValue {
+		return 0, ErrWrongType
+	}
+
+	removed := 0
+	for _, member := range members {
+		if _, exists := entry.Set[member]; exists {
+			delete(entry.Set, member)
+			removed++
+		}
+	}
+
+	if len(entry.Set) == 0 {
+		s.deleteEntryLocked(key)
+	} else {
+		s.putEntryLocked(key, entry)
+	}
+
+	return removed, nil
 }
