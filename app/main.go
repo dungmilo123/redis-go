@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"time"
 )
 
 func handleConn(conn net.Conn, server *Server) {
@@ -36,15 +37,16 @@ func handleConn(conn net.Conn, server *Server) {
 }
 
 // serve accepts connections from ln, dedicating a goroutine to each client.
-// It returns nil once the listener is closed and the accept error otherwise.
-func serve(ln net.Listener, server *Server) error {
+// Failed accepts are retried after a short pause; it returns once ln is closed.
+func serve(ln net.Listener, server *Server) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				return nil
+				return
 			}
-			return err
+			time.Sleep(5 * time.Millisecond)
+			continue
 		}
 		go handleConn(conn, server)
 	}
@@ -62,8 +64,5 @@ func main() {
 	server := NewServer(store)
 	go server.Run()
 
-	if err := serve(listener, server); err != nil {
-		fmt.Println("Error accepting connection: ", err.Error())
-		os.Exit(1)
-	}
+	serve(listener, server)
 }
