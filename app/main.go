@@ -7,7 +7,36 @@ import (
 	"io"
 	"net"
 	"os"
+	"time"
 )
+
+// acceptRetryDelay slows the accept loop after a failed accept so a persistent
+// failure such as EMFILE does not spin the CPU.
+const acceptRetryDelay = 5 * time.Millisecond
+
+// acceptErrorLogger writes at most one diagnostic per second and counts the
+// failures it suppressed in between.
+type acceptErrorLogger struct {
+	w          io.Writer
+	now        func() time.Time
+	lastLogged time.Time
+	suppressed int
+}
+
+func (l *acceptErrorLogger) log(err error) {
+	now := l.now()
+	if !l.lastLogged.IsZero() && now.Sub(l.lastLogged) < time.Second {
+		l.suppressed++
+		return
+	}
+	if l.suppressed > 0 {
+		fmt.Fprintf(l.w, "Error accepting connection: %v (%d similar errors suppressed)\n", err, l.suppressed)
+	} else {
+		fmt.Fprintf(l.w, "Error accepting connection: %v\n", err)
+	}
+	l.lastLogged = now
+	l.suppressed = 0
+}
 
 func handleConn(conn net.Conn, server *Server) {
 	defer conn.Close()
@@ -36,15 +65,18 @@ func handleConn(conn net.Conn, server *Server) {
 }
 
 // serve accepts connections from ln, dedicating a goroutine to each client.
-// It returns once ln is closed.
+// Failed accepts are retried after a short pause. It returns once ln is
+// closed.
 func serve(ln net.Listener, server *Server) {
+	logger := &acceptErrorLogger{w: os.Stdout, now: time.Now}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			fmt.Println("Error accepting connection: ", err)
+			logger.log(err)
+			time.Sleep(acceptRetryDelay)
 			continue
 		}
 		go handleConn(conn, server)
