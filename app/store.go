@@ -71,12 +71,11 @@ func (s *Store) Set(key, value string, expiration time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.data[key] = Entry{
+	s.putEntryLocked(key, Entry{
 		Type:      StringValue,
 		Value:     value,
 		ExpiresAt: expiration,
-	}
-	s.versions[key]++
+	})
 }
 
 // Get returns false for missing keys and keys that do not contain a string.
@@ -94,14 +93,8 @@ func (s *Store) GetString(key string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
+	entry, exists := s.liveEntryLocked(key)
 	if !exists {
-		return "", false, nil
-	}
-
-	if s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		s.versions[key]++
 		return "", false, nil
 	}
 
@@ -120,18 +113,15 @@ func (s *Store) SetIfAbsent(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.isExpiredLocked(key) {
-		delete(s.data, key)
-	} else if _, exists := s.data[key]; exists {
+	if _, exists := s.peekEntryLocked(key); exists {
 		return false
 	}
 
-	s.data[key] = Entry{
+	s.putEntryLocked(key, Entry{
 		Type:      StringValue,
 		Value:     value,
 		ExpiresAt: expiration,
-	}
-	s.versions[key]++
+	})
 
 	return true
 }
@@ -145,22 +135,15 @@ func (s *Store) SetIfPresent(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.isExpiredLocked(key) {
-		delete(s.data, key)
-		s.versions[key]++
+	if _, exists := s.liveEntryLocked(key); !exists {
 		return false
 	}
 
-	if _, exists := s.data[key]; !exists {
-		return false
-	}
-
-	s.data[key] = Entry{
+	s.putEntryLocked(key, Entry{
 		Type:      StringValue,
 		Value:     value,
 		ExpiresAt: expiration,
-	}
-	s.versions[key]++
+	})
 
 	return true
 }
@@ -170,12 +153,7 @@ func (s *Store) RPush(key string, elements ...string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
-
-	if exists && s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		exists = false
-	}
+	entry, exists := s.peekEntryLocked(key)
 
 	if !exists {
 		entry = Entry{
@@ -195,11 +173,10 @@ func (s *Store) RPush(key string, elements ...string) (int, error) {
 	s.serveWaitersLocked(key, &entry)
 
 	if len(entry.List) == 0 {
-		delete(s.data, key)
+		s.deleteEntryLocked(key)
 	} else {
-		s.data[key] = entry
+		s.putEntryLocked(key, entry)
 	}
-	s.versions[key]++
 
 	return length, nil
 }
@@ -209,12 +186,7 @@ func (s *Store) LPush(key string, elements ...string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
-
-	if exists && s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		exists = false
-	}
+	entry, exists := s.peekEntryLocked(key)
 
 	if !exists {
 		entry = Entry{
@@ -240,11 +212,10 @@ func (s *Store) LPush(key string, elements ...string) (int, error) {
 	s.serveWaitersLocked(key, &entry)
 
 	if len(entry.List) == 0 {
-		delete(s.data, key)
+		s.deleteEntryLocked(key)
 	} else {
-		s.data[key] = entry
+		s.putEntryLocked(key, entry)
 	}
-	s.versions[key]++
 
 	return length, nil
 }
@@ -254,14 +225,8 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
+	entry, exists := s.liveEntryLocked(key)
 	if !exists {
-		return []string{}, nil
-	}
-
-	if s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		s.versions[key]++
 		return []string{}, nil
 	}
 
@@ -275,8 +240,7 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 
 	n := min(count, len(entry.List))
 	if n == 0 {
-		delete(s.data, key)
-		s.versions[key]++
+		s.deleteEntryLocked(key)
 		return []string{}, nil
 	}
 
@@ -286,11 +250,10 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	entry.List = entry.List[n:]
 
 	if len(entry.List) == 0 {
-		delete(s.data, key)
+		s.deleteEntryLocked(key)
 	} else {
-		s.data[key] = entry
+		s.putEntryLocked(key, entry)
 	}
-	s.versions[key]++
 
 	return popped, nil
 }
@@ -400,14 +363,8 @@ func (s *Store) LRange(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
+	entry, exists := s.liveEntryLocked(key)
 	if !exists {
-		return []string{}, nil
-	}
-
-	if s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		s.versions[key]++
 		return []string{}, nil
 	}
 
@@ -449,14 +406,8 @@ func (s *Store) LLen(key string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
+	entry, exists := s.liveEntryLocked(key)
 	if !exists {
-		return 0, nil
-	}
-
-	if s.isExpiredEntry(entry) {
-		delete(s.data, key)
-		s.versions[key]++
 		return 0, nil
 	}
 
@@ -472,14 +423,13 @@ func (s *Store) Incr(key string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, exists := s.data[key]
+	entry, exists := s.peekEntryLocked(key)
 
-	if !exists || s.isExpiredEntry(entry) {
-		s.data[key] = Entry{
+	if !exists {
+		s.putEntryLocked(key, Entry{
 			Type:  StringValue,
 			Value: "1",
-		}
-		s.versions[key]++
+		})
 		return 1, nil
 	}
 
@@ -498,20 +448,59 @@ func (s *Store) Incr(key string) (int64, error) {
 
 	value++
 	entry.Value = strconv.FormatInt(value, 10)
-	s.data[key] = entry
-	s.versions[key]++
+	s.putEntryLocked(key, entry)
 
 	return value, nil
-}
-
-func (s *Store) isExpiredLocked(key string) bool {
-	entry, exists := s.data[key]
-	return exists && s.isExpiredEntry(entry)
 }
 
 func (s *Store) isExpiredEntry(entry Entry) bool {
 	return !entry.ExpiresAt.IsZero() &&
 		!time.Now().Before(entry.ExpiresAt)
+}
+
+// peekEntryLocked reports key's live entry without changing the store. A stale
+// entry reads as absent but is left for the caller's write to replace, so
+// expiry followed by a write bumps the version exactly once.
+// Callers must hold s.mu.
+func (s *Store) peekEntryLocked(key string) (Entry, bool) {
+	entry, exists := s.data[key]
+	if !exists || s.isExpiredEntry(entry) {
+		return Entry{}, false
+	}
+
+	return entry, true
+}
+
+// liveEntryLocked returns key's live entry, expiring a stale one first. The
+// stale entry is deleted and its version bumped exactly once, so lazy expiry
+// stays observable to WATCH; missing and stale keys both report false.
+// Callers must hold s.mu.
+func (s *Store) liveEntryLocked(key string) (Entry, bool) {
+	entry, exists := s.data[key]
+	if !exists {
+		return Entry{}, false
+	}
+
+	if s.isExpiredEntry(entry) {
+		s.deleteEntryLocked(key)
+		return Entry{}, false
+	}
+
+	return entry, true
+}
+
+// putEntryLocked stores entry and bumps its key's version exactly once.
+// Callers must hold s.mu.
+func (s *Store) putEntryLocked(key string, entry Entry) {
+	s.data[key] = entry
+	s.versions[key]++
+}
+
+// deleteEntryLocked removes key and bumps its version exactly once.
+// Callers must hold s.mu.
+func (s *Store) deleteEntryLocked(key string) {
+	delete(s.data, key)
+	s.versions[key]++
 }
 
 func (s *Store) removeWaiterLocked(waiter *Waiter) {
@@ -583,13 +572,8 @@ func (s *Store) serveWaitersLocked(key string, entry *Entry) {
 // tryPopLocked attempts an immediate pop from first key with elements
 func (s *Store) tryPopLocked(keys []string) (BLPopResult, bool, error) {
 	for _, key := range keys {
-		entry, exists := s.data[key]
+		entry, exists := s.liveEntryLocked(key)
 		if !exists {
-			continue
-		}
-		if s.isExpiredEntry(entry) {
-			delete(s.data, key)
-			s.versions[key]++
 			continue
 		}
 		if entry.Type != ListValue {
@@ -602,23 +586,13 @@ func (s *Store) tryPopLocked(keys []string) (BLPopResult, bool, error) {
 		result := BLPopResult{Key: key, Value: entry.List[0]}
 		entry.List = entry.List[1:]
 		if len(entry.List) == 0 {
-			delete(s.data, key)
+			s.deleteEntryLocked(key)
 		} else {
-			s.data[key] = entry
+			s.putEntryLocked(key, entry)
 		}
-		s.versions[key]++
 		return result, true, nil
 	}
 	return BLPopResult{}, false, nil
-}
-
-// expireLocked removes key when its entry has expired and bumps its version.
-func (s *Store) expireLocked(key string) {
-	if !s.isExpiredLocked(key) {
-		return
-	}
-	delete(s.data, key)
-	s.versions[key]++
 }
 
 // WatchVersions returns each key's current version, expiring stale entries first.
@@ -628,7 +602,8 @@ func (s *Store) WatchVersions(keys []string) map[string]uint64 {
 
 	result := make(map[string]uint64, len(keys))
 	for _, key := range keys {
-		s.expireLocked(key)
+		// Reading the live entry expires a stale one before its version is read.
+		s.liveEntryLocked(key)
 		result[key] = s.versions[key]
 	}
 	return result
@@ -640,7 +615,8 @@ func (s *Store) SnapshotChanged(snapshot map[string]uint64) bool {
 	defer s.mu.Unlock()
 
 	for key, version := range snapshot {
-		s.expireLocked(key)
+		// Matching WatchVersions, expiry is a change WATCH must observe.
+		s.liveEntryLocked(key)
 		if version != s.versions[key] {
 			return true
 		}

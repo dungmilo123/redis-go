@@ -817,3 +817,311 @@ func TestStoreConcurrentIncr(t *testing.T) {
 		t.Fatalf("counter = %q, %v; want %q, true", got, exists, want)
 	}
 }
+
+// TestStoreVersionLifecycle pins the entry-lifecycle invariant: one mutation
+// bumps the key version exactly once, lazy expiry bumps exactly once, and a
+// read that does not expire never bumps.
+func TestStoreVersionLifecycle(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*Store)
+		act   func(*testing.T, *Store)
+		want  uint64
+	}{
+		// A successful mutation bumps exactly once.
+		{
+			name: "Set creates key",
+			act:  func(_ *testing.T, s *Store) { s.Set("k", "v", time.Time{}) },
+			want: 1,
+		},
+		{
+			name:  "Set overwrites live key",
+			setup: func(s *Store) { s.Set("k", "a", time.Time{}) },
+			act:   func(_ *testing.T, s *Store) { s.Set("k", "b", time.Time{}) },
+			want:  1,
+		},
+		{
+			name: "SetIfAbsent creates key",
+			act: func(_ *testing.T, s *Store) {
+				s.SetIfAbsent("k", "v", time.Time{})
+			},
+			want: 1,
+		},
+		{
+			name:  "SetIfAbsent replaces expired key",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act: func(_ *testing.T, s *Store) {
+				s.SetIfAbsent("k", "new", time.Time{})
+			},
+			want: 1,
+		},
+		{
+			name: "SetIfPresent overwrites live key",
+			setup: func(s *Store) {
+				s.Set("k", "old", time.Time{})
+			},
+			act: func(_ *testing.T, s *Store) {
+				s.SetIfPresent("k", "new", time.Time{})
+			},
+			want: 1,
+		},
+		{
+			name:  "SetIfPresent expires stale key",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act: func(_ *testing.T, s *Store) {
+				s.SetIfPresent("k", "new", time.Time{})
+			},
+			want: 1,
+		},
+		{
+			name: "RPush creates list",
+			act:  func(_ *testing.T, s *Store) { s.RPush("k", "a") },
+			want: 1,
+		},
+		{
+			name:  "RPush appends to live list",
+			setup: func(s *Store) { s.RPush("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.RPush("k", "b") },
+			want:  1,
+		},
+		{
+			name:  "RPush replaces expired entry",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.RPush("k", "a") },
+			want:  1,
+		},
+		{
+			name: "LPush creates list",
+			act:  func(_ *testing.T, s *Store) { s.LPush("k", "a") },
+			want: 1,
+		},
+		{
+			name:  "LPop pops one element",
+			setup: func(s *Store) { s.RPush("k", "a", "b") },
+			act:   func(_ *testing.T, s *Store) { s.LPop("k", 1) },
+			want:  1,
+		},
+		{
+			name:  "LPop deletes emptied list",
+			setup: func(s *Store) { s.RPush("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.LPop("k", 1) },
+			want:  1,
+		},
+		{
+			name:  "LPop expires stale key",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.LPop("k", 1) },
+			want:  1,
+		},
+		{
+			name: "Incr creates key",
+			act:  func(_ *testing.T, s *Store) { s.Incr("k") },
+			want: 1,
+		},
+		{
+			name:  "Incr increments live value",
+			setup: func(s *Store) { s.Set("k", "1", time.Time{}) },
+			act:   func(_ *testing.T, s *Store) { s.Incr("k") },
+			want:  1,
+		},
+		{
+			name:  "Incr replaces expired value",
+			setup: func(s *Store) { s.Set("k", "1", past()) },
+			act:   func(_ *testing.T, s *Store) { s.Incr("k") },
+			want:  1,
+		},
+		{
+			name:  "TryBLPop deletes emptied list",
+			setup: func(s *Store) { s.RPush("k", "a") },
+			act: func(t *testing.T, s *Store) {
+				result, found, err := s.TryBLPop([]string{"k"})
+				if err != nil || !found || result.Value != "a" {
+					t.Fatalf("TryBLPop = %+v, %v, %v", result, found, err)
+				}
+				if _, exists := s.data["k"]; exists {
+					t.Fatal("empty list key kept")
+				}
+			},
+			want: 1,
+		},
+		{
+			name:  "TryBLPop expires stale key",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.TryBLPop([]string{"k"}) },
+			want:  1,
+		},
+
+		// Lazy expiry bumps once through every reader.
+		{
+			name:  "GetString expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.GetString("k") },
+			want:  1,
+		},
+		{
+			name:  "Get expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.Get("k") },
+			want:  1,
+		},
+		{
+			name:  "LRange expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.LRange("k", 0, -1) },
+			want:  1,
+		},
+		{
+			name:  "LLen expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.LLen("k") },
+			want:  1,
+		},
+		{
+			name:  "WatchVersions expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act: func(_ *testing.T, s *Store) {
+				s.WatchVersions([]string{"k"})
+			},
+			want: 1,
+		},
+		{
+			name:  "SnapshotChanged expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act: func(t *testing.T, s *Store) {
+				snapshot := map[string]uint64{"k": s.versions["k"]}
+				if !s.SnapshotChanged(snapshot) {
+					t.Fatal("expired key reported unchanged")
+				}
+			},
+			want: 1,
+		},
+
+		// A read that does not expire never bumps.
+		{
+			name:  "GetString live read does not bump",
+			setup: func(s *Store) { s.Set("k", "v", time.Time{}) },
+			act:   func(_ *testing.T, s *Store) { s.GetString("k") },
+			want:  0,
+		},
+		{
+			name:  "LRange live read does not bump",
+			setup: func(s *Store) { s.RPush("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.LRange("k", 0, -1) },
+			want:  0,
+		},
+		{
+			name:  "LLen live read does not bump",
+			setup: func(s *Store) { s.RPush("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.LLen("k") },
+			want:  0,
+		},
+		{
+			name:  "WatchVersions live read does not bump",
+			setup: func(s *Store) { s.Set("k", "v", time.Time{}) },
+			act: func(_ *testing.T, s *Store) {
+				s.WatchVersions([]string{"k"})
+			},
+			want: 0,
+		},
+		{
+			name:  "SnapshotChanged unchanged read does not bump",
+			setup: func(s *Store) { s.Set("k", "v", time.Time{}) },
+			act: func(t *testing.T, s *Store) {
+				snapshot := map[string]uint64{"k": s.versions["k"]}
+				if s.SnapshotChanged(snapshot) {
+					t.Fatal("unchanged key reported changed")
+				}
+			},
+			want: 0,
+		},
+		{
+			name:  "SetIfAbsent rejects live key",
+			setup: func(s *Store) { s.Set("k", "old", time.Time{}) },
+			act: func(_ *testing.T, s *Store) {
+				s.SetIfAbsent("k", "new", time.Time{})
+			},
+			want: 0,
+		},
+		{
+			name: "SetIfPresent rejects missing key",
+			act: func(_ *testing.T, s *Store) {
+				s.SetIfPresent("k", "new", time.Time{})
+			},
+			want: 0,
+		},
+		{
+			name:  "LPop invalid count does not bump",
+			setup: func(s *Store) { s.RPush("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.LPop("k", 0) },
+			want:  0,
+		},
+		{
+			name: "missing key read does not bump",
+			act:  func(_ *testing.T, s *Store) { s.GetString("k") },
+			want: 0,
+		},
+		{
+			name:  "wrong type rejection does not bump",
+			setup: func(s *Store) { s.Set("k", "v", time.Time{}) },
+			act: func(t *testing.T, s *Store) {
+				if _, err := s.RPush("k", "a"); err != ErrWrongType {
+					t.Fatalf("RPush error = %v, want %v", err, ErrWrongType)
+				}
+			},
+			want: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewStore()
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+
+			before := s.versions["k"]
+			tt.act(t, s)
+
+			if got := s.versions["k"] - before; got != tt.want {
+				t.Fatalf("version bump = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestStoreServedWaiterBumpsOnce pins that serving a blocked waiter does not
+// add a second version bump for the same mutation.
+func TestStoreServedWaiterBumpsOnce(t *testing.T) {
+	s := NewStore()
+
+	_, found, waiter, err := s.StartBLPop([]string{"k"})
+	if err != nil {
+		t.Fatalf("StartBLPop returned error: %v", err)
+	}
+	if found {
+		t.Fatal("StartBLPop found an element on an empty store")
+	}
+
+	before := s.versions["k"]
+
+	length, err := s.RPush("k", "a")
+	if err != nil {
+		t.Fatalf("RPush returned error: %v", err)
+	}
+	if length != 1 {
+		t.Fatalf("RPush length = %d, want 1", length)
+	}
+
+	if waiter.state != waiterServed {
+		t.Fatalf("waiter state = %d, want %d", waiter.state, waiterServed)
+	}
+	if waiter.result != (BLPopResult{Key: "k", Value: "a"}) {
+		t.Fatalf("waiter result = %+v, want k a", waiter.result)
+	}
+	if got := s.versions["k"] - before; got != 1 {
+		t.Fatalf("version bump = %d, want 1", got)
+	}
+	if _, exists := s.data["k"]; exists {
+		t.Fatal("list served empty kept its key")
+	}
+}
