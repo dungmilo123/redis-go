@@ -8,8 +8,10 @@ import (
 	"time"
 )
 
-type StoredValueType uint8
-type WaiterState uint8
+type (
+	StoredValueType uint8
+	WaiterState     uint8
+)
 
 const (
 	waiterWaiting WaiterState = iota
@@ -50,15 +52,17 @@ type Entry struct {
 }
 
 type Store struct {
-	mu      sync.RWMutex
-	data    map[string]Entry
-	waiters map[string][]*Waiter
+	mu       sync.RWMutex
+	data     map[string]Entry
+	waiters  map[string][]*Waiter
+	versions map[string]uint64 // per-key version
 }
 
 func NewStore() *Store {
 	return &Store{
-		data:    make(map[string]Entry),
-		waiters: make(map[string][]*Waiter),
+		data:     make(map[string]Entry),
+		waiters:  make(map[string][]*Waiter),
+		versions: make(map[string]uint64),
 	}
 }
 
@@ -72,6 +76,7 @@ func (s *Store) Set(key, value string, expiration time.Time) {
 		Value:     value,
 		ExpiresAt: expiration,
 	}
+	s.versions[key]++
 }
 
 // Get returns false for missing keys and keys that do not contain a string.
@@ -96,6 +101,7 @@ func (s *Store) GetString(key string) (string, bool, error) {
 
 	if s.isExpiredEntry(entry) {
 		delete(s.data, key)
+		s.versions[key]++
 		return "", false, nil
 	}
 
@@ -125,6 +131,7 @@ func (s *Store) SetIfAbsent(
 		Value:     value,
 		ExpiresAt: expiration,
 	}
+	s.versions[key]++
 
 	return true
 }
@@ -140,6 +147,7 @@ func (s *Store) SetIfPresent(
 
 	if s.isExpiredLocked(key) {
 		delete(s.data, key)
+		s.versions[key]++
 		return false
 	}
 
@@ -152,6 +160,7 @@ func (s *Store) SetIfPresent(
 		Value:     value,
 		ExpiresAt: expiration,
 	}
+	s.versions[key]++
 
 	return true
 }
@@ -190,6 +199,7 @@ func (s *Store) RPush(key string, elements ...string) (int, error) {
 	} else {
 		s.data[key] = entry
 	}
+	s.versions[key]++
 
 	return length, nil
 }
@@ -234,6 +244,7 @@ func (s *Store) LPush(key string, elements ...string) (int, error) {
 	} else {
 		s.data[key] = entry
 	}
+	s.versions[key]++
 
 	return length, nil
 }
@@ -250,6 +261,7 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 
 	if s.isExpiredEntry(entry) {
 		delete(s.data, key)
+		s.versions[key]++
 		return []string{}, nil
 	}
 
@@ -264,6 +276,7 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	n := min(count, len(entry.List))
 	if n == 0 {
 		delete(s.data, key)
+		s.versions[key]++
 		return []string{}, nil
 	}
 
@@ -277,6 +290,7 @@ func (s *Store) LPop(key string, count int) ([]string, error) {
 	} else {
 		s.data[key] = entry
 	}
+	s.versions[key]++
 
 	return popped, nil
 }
@@ -393,6 +407,7 @@ func (s *Store) LRange(
 
 	if s.isExpiredEntry(entry) {
 		delete(s.data, key)
+		s.versions[key]++
 		return []string{}, nil
 	}
 
@@ -441,6 +456,7 @@ func (s *Store) LLen(key string) (int, error) {
 
 	if s.isExpiredEntry(entry) {
 		delete(s.data, key)
+		s.versions[key]++
 		return 0, nil
 	}
 
@@ -449,7 +465,6 @@ func (s *Store) LLen(key string) (int, error) {
 	}
 
 	return len(entry.List), nil
-
 }
 
 // Incr increment the integer value stored at key by 1 and return the new value
@@ -464,6 +479,7 @@ func (s *Store) Incr(key string) (int64, error) {
 			Type:  StringValue,
 			Value: "1",
 		}
+		s.versions[key]++
 		return 1, nil
 	}
 
@@ -483,6 +499,7 @@ func (s *Store) Incr(key string) (int64, error) {
 	value++
 	entry.Value = strconv.FormatInt(value, 10)
 	s.data[key] = entry
+	s.versions[key]++
 
 	return value, nil
 }
@@ -572,6 +589,7 @@ func (s *Store) tryPopLocked(keys []string) (BLPopResult, bool, error) {
 		}
 		if s.isExpiredEntry(entry) {
 			delete(s.data, key)
+			s.versions[key]++
 			continue
 		}
 		if entry.Type != ListValue {
@@ -588,7 +606,45 @@ func (s *Store) tryPopLocked(keys []string) (BLPopResult, bool, error) {
 		} else {
 			s.data[key] = entry
 		}
+		s.versions[key]++
 		return result, true, nil
 	}
 	return BLPopResult{}, false, nil
+}
+
+// expireLocked removes key when its entry has expired and bumps its version.
+func (s *Store) expireLocked(key string) {
+	if !s.isExpiredLocked(key) {
+		return
+	}
+	delete(s.data, key)
+	s.versions[key]++
+}
+
+// WatchVersions returns each key's current version, expiring stale entries first.
+func (s *Store) WatchVersions(keys []string) map[string]uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	result := make(map[string]uint64, len(keys))
+	for _, key := range keys {
+		s.expireLocked(key)
+		result[key] = s.versions[key]
+	}
+	return result
+}
+
+// SnapshotChanged reports whether any key in snapshot has changed since it was taken.
+func (s *Store) SnapshotChanged(snapshot map[string]uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for key, version := range snapshot {
+		s.expireLocked(key)
+		if version != s.versions[key] {
+			return true
+		}
+	}
+
+	return false
 }

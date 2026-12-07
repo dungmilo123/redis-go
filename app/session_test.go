@@ -15,12 +15,23 @@ func newTestServer(t *testing.T) *Server {
 	return server
 }
 
+type sessionStep struct {
+	args []string
+	want RESPValue
+}
+
+func runSessionSteps(t *testing.T, sess *Session, steps []sessionStep) {
+	t.Helper()
+	for i, st := range steps {
+		if got := sess.ProcessCommand(st.args); !reflect.DeepEqual(got, st.want) {
+			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
+		}
+	}
+}
+
 func TestSessionTransaction(t *testing.T) {
 	sess := NewSession(newTestServer(t))
-	steps := []struct {
-		args []string
-		want RESPValue
-	}{
+	runSessionSteps(t, sess, []sessionStep{
 		{[]string{"EXEC"}, ErrorValue("ERR EXEC without MULTI")},
 		{[]string{"MULTI"}, Simple("OK")},
 		{[]string{"multi"}, ErrorValue("ERR MULTI calls can not be nested")},
@@ -33,12 +44,7 @@ func TestSessionTransaction(t *testing.T) {
 		// DeepEqual tells that apart from ArrayValue()'s nil slice.
 		{[]string{"MULTI"}, Simple("OK")},
 		{[]string{"EXEC"}, RESPValue{Type: Array, Array: []RESPValue{}}},
-	}
-	for i, st := range steps {
-		if got := sess.ProcessCommand(st.args); !reflect.DeepEqual(got, st.want) {
-			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
-		}
-	}
+	})
 }
 
 func TestSessionQueuedCommandsWaitForExec(t *testing.T) {

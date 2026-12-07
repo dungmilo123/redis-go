@@ -3,16 +3,17 @@ package main
 import "time"
 
 type CommandRequest struct {
-	Args  []string
-	Batch [][]string // The command queue for the MULTI
-	Exec  bool       //This request is an EXEC
-	Reply chan CommandResult
+	Args     []string
+	Batch    [][]string // The command queue for the MULTI
+	Exec     bool       // This request is an EXEC
+	Reply    chan CommandResult
+	Snapshot map[string]uint64 // key versions captured by WATCH
 }
 
 // A command can finish immediately or leave a client waiting on BLPOP
 type CommandResult struct {
 	Response RESPValue
-	Waiter   *Waiter   //nil for normal response; non-nil means client must wait
+	Waiter   *Waiter   // nil for normal response; non-nil means client must wait
 	Deadline time.Time // zero -> wait forever
 }
 
@@ -32,6 +33,11 @@ func NewServer(store *Store) *Server {
 func (s *Server) Run() {
 	for request := range s.requests {
 		if request.Exec {
+			if s.store.SnapshotChanged(request.Snapshot) {
+				// if the watched keys have changed, we must abort the transaction and return NullArrayValue()
+				request.Reply <- CommandResult{Response: NullArrayValue()}
+				continue
+			}
 			request.Reply <- s.executeBatch(request.Batch)
 			continue
 		}
@@ -49,9 +55,9 @@ func (s *Server) Submit(args []string) CommandResult {
 
 // SubmitBatch enqueue multiple commands at once
 // Return ArrayValue() for all replies
-func (s *Server) SubmitBatch(queue [][]string) RESPValue {
+func (s *Server) SubmitBatch(queue [][]string, snapshot map[string]uint64) RESPValue {
 	reply := make(chan CommandResult, 1)
-	s.requests <- CommandRequest{Batch: queue, Exec: true, Reply: reply}
+	s.requests <- CommandRequest{Batch: queue, Exec: true, Reply: reply, Snapshot: snapshot}
 	return (<-reply).Response
 }
 
