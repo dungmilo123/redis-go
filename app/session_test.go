@@ -161,6 +161,49 @@ func TestSessionBLPopWaitedReplyMatchesImmediate(t *testing.T) {
 	}
 }
 
+// TestSessionBLPopTimeoutFollowsStoreClock pins that a BLPOP timeout is a
+// duration on the store clock: it must not time out early when the store clock
+// lags wall time, nor stretch when it runs ahead.
+func TestSessionBLPopTimeoutFollowsStoreClock(t *testing.T) {
+	t.Run("store clock behind wall time", func(t *testing.T) {
+		clock := newFakeClock()
+		server := newTestServerWithClock(t, clock.Now)
+
+		pending := server.Submit([]string{"BLPOP", "q", "0.05"})
+		if pending.Waiter == nil {
+			t.Fatal("BLPOP on an empty list returned no waiter")
+		}
+		start := time.Now()
+		if got := pending.Await(server.store); !reflect.DeepEqual(got, NullArrayValue()) {
+			t.Fatalf("timed-out BLPOP = %+v, want a null array", got)
+		}
+		if elapsed := time.Since(start); elapsed < 25*time.Millisecond {
+			t.Fatalf("BLPOP with a 50ms timeout returned after %v before the clock advanced", elapsed)
+		}
+	})
+
+	t.Run("store clock ahead of wall time", func(t *testing.T) {
+		clock := newFakeClock()
+		clock.Advance(time.Since(clock.Now()) + time.Hour)
+		server := newTestServerWithClock(t, clock.Now)
+
+		pending := server.Submit([]string{"BLPOP", "q", "0.05"})
+		if pending.Waiter == nil {
+			t.Fatal("BLPOP on an empty list returned no waiter")
+		}
+		done := make(chan RESPValue, 1)
+		go func() { done <- pending.Await(server.store) }()
+		select {
+		case got := <-done:
+			if !reflect.DeepEqual(got, NullArrayValue()) {
+				t.Fatalf("timed-out BLPOP = %+v, want a null array", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("BLPOP with a 50ms timeout still blocked after 2s; the clock offset stretched it")
+		}
+	})
+}
+
 // TestSessionBLPopWaitedTimeout pins that a waited result still honors its
 // deadline and leaves no waiter behind.
 func TestSessionBLPopWaitedTimeout(t *testing.T) {

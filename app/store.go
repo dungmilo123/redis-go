@@ -303,7 +303,7 @@ func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time) (BLPopResult, bool
 		return waiter.result, true
 	}
 
-	remaining := time.Until(deadline)
+	remaining := deadline.Sub(s.now())
 	if remaining <= 0 {
 		return s.cancelWaiter(waiter)
 	}
