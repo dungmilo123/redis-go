@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -34,6 +35,21 @@ func handleConn(conn net.Conn, server *Server) {
 	}
 }
 
+// serve accepts connections from ln, dedicating a goroutine to each client.
+// It returns nil once the listener is closed and the accept error otherwise.
+func serve(ln net.Listener, server *Server) error {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		go handleConn(conn, server)
+	}
+}
+
 func main() {
 	listener, err := net.Listen("tcp", "0.0.0.0:6379")
 	if err != nil {
@@ -46,12 +62,8 @@ func main() {
 	server := NewServer(store)
 	go server.Run()
 
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			fmt.Println("Error accepting connection: ", err.Error())
-			continue
-		}
-		go handleConn(conn, server)
+	if err := serve(listener, server); err != nil {
+		fmt.Println("Error accepting connection: ", err.Error())
+		os.Exit(1)
 	}
 }

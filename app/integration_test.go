@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// startServer runs the real connection handler behind an accept loop
-// (the same loop main uses) on a free port; main itself hardcodes :6379.
+// startServer runs the real connection handler behind the production accept
+// loop on a free port; main itself hardcodes :6379.
 func startServer(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -24,15 +24,7 @@ func startServer(t *testing.T) string {
 	server := NewServer(store)
 
 	go server.Run()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go handleConn(conn, server)
-		}
-	}()
+	go serve(ln, server)
 	t.Cleanup(func() { ln.Close() })
 	return ln.Addr().String()
 }
