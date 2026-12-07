@@ -54,7 +54,7 @@ func handleSet(store *Store, args []string, _ bool) CommandResult {
 	var expiration time.Time
 
 	if opts.Expiration > 0 {
-		expiration = time.Now().Add(opts.Expiration)
+		expiration = store.Now().Add(opts.Expiration)
 	}
 
 	if opts.NX {
@@ -233,7 +233,7 @@ func handleBLPop(store *Store, args []string, isInBatchMode bool) CommandResult 
 	// Zero deadline == wait forever. Otherwise compute the absolute deadline now, so any scheduling delay between registering the waiter and calling WaitBLPop does not extend the effective timeout
 	var deadline time.Time
 	if timeout > 0 {
-		deadline = time.Now().Add(timeout)
+		deadline = store.Now().Add(timeout)
 	}
 
 	return CommandResult{Waiter: waiter, Deadline: deadline}

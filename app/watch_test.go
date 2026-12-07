@@ -248,14 +248,15 @@ func TestSessionExecAbortBeatsWatchConflict(t *testing.T) {
 }
 
 func TestSessionWatchAbortsWhenKeyExpires(t *testing.T) {
-	server := newTestServer(t)
+	clock := newFakeClock()
+	server := newTestServerWithClock(t, clock.Now)
 	a := NewSession(server)
 
 	runSessionSteps(t, a, []sessionStep{
 		{[]string{"SET", "k", "v", "PX", "50"}, Simple("OK")},
 		{[]string{"WATCH", "k"}, Simple("OK")},
 	})
-	time.Sleep(150 * time.Millisecond)
+	clock.Advance(51 * time.Millisecond)
 	runSessionSteps(t, a, []sessionStep{
 		{[]string{"MULTI"}, Simple("OK")},
 		{[]string{"SET", "x", "1"}, Simple("QUEUED")},
@@ -265,13 +266,14 @@ func TestSessionWatchAbortsWhenKeyExpires(t *testing.T) {
 }
 
 func TestSessionWatchIgnoresExpiryBeforeWatch(t *testing.T) {
-	server := newTestServer(t)
+	clock := newFakeClock()
+	server := newTestServerWithClock(t, clock.Now)
 	sess := NewSession(server)
 
 	runSessionSteps(t, sess, []sessionStep{
 		{[]string{"SET", "k", "v", "PX", "50"}, Simple("OK")},
 	})
-	time.Sleep(150 * time.Millisecond)
+	clock.Advance(51 * time.Millisecond)
 	// The key was already dead when WATCH ran, so nothing changed after the watch.
 	runSessionSteps(t, sess, []sessionStep{
 		{[]string{"WATCH", "k"}, Simple("OK")},
@@ -319,7 +321,8 @@ func TestIntegrationWatchConflict(t *testing.T) {
 }
 
 func TestIntegrationWatchExpiry(t *testing.T) {
-	addr := startServer(t)
+	clock := newFakeClock()
+	addr := startServerWithClock(t, clock.Now)
 	c := dial(t, addr)
 
 	before := []wireStep{
@@ -332,7 +335,7 @@ func TestIntegrationWatchExpiry(t *testing.T) {
 		}
 	}
 
-	time.Sleep(150 * time.Millisecond)
+	clock.Advance(51 * time.Millisecond)
 
 	after := []wireStep{
 		{c, []string{"MULTI"}, "+OK\r\n"},

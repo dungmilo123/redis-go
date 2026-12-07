@@ -81,22 +81,22 @@ func TestExecuteSetGetSequence(t *testing.T) {
 }
 
 func TestExecuteSetPXExpires(t *testing.T) {
-	s := NewStore()
+	clock := newFakeClock()
+	s := newStoreWithClock(clock.Now)
 
 	got := run(s, []string{"SET", "k", "v", "PX", "20"})
 	if !reflect.DeepEqual(got, Simple("OK")) {
 		t.Fatalf("SET = %+v", got)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if reflect.DeepEqual(run(s, []string{"GET", "k"}), NullBulk()) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("key did not expire within 5s")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if got := run(s, []string{"GET", "k"}); !reflect.DeepEqual(got, Bulk("v")) {
+		t.Fatalf("GET before TTL = %+v, want v", got)
+	}
+
+	clock.Advance(21 * time.Millisecond)
+
+	if got := run(s, []string{"GET", "k"}); !reflect.DeepEqual(got, NullBulk()) {
+		t.Fatalf("GET past TTL = %+v, want null", got)
 	}
 }
 

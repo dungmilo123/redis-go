@@ -56,14 +56,28 @@ type Store struct {
 	data     map[string]Entry
 	waiters  map[string][]*Waiter
 	versions map[string]uint64 // per-key version
+	now      func() time.Time
 }
 
 func NewStore() *Store {
+	return newStoreWithClock(time.Now)
+}
+
+// newStoreWithClock builds a store whose time-dependent decisions — expiry
+// checks, SET EX/PX expirations, and BLPOP deadlines — read now. Tests inject a
+// fake clock; production always passes time.Now.
+func newStoreWithClock(now func() time.Time) *Store {
 	return &Store{
 		data:     make(map[string]Entry),
 		waiters:  make(map[string][]*Waiter),
 		versions: make(map[string]uint64),
+		now:      now,
 	}
+}
+
+// Now reports the store's current time from its injected clock.
+func (s *Store) Now() time.Time {
+	return s.now()
 }
 
 // Set stores a string value, replacing any existing value and expiry.
@@ -282,7 +296,10 @@ func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	return BLPopResult{}, false, waiter, nil
 }
 
-// WaitBLPop blocks until the waiter is served or the deadline passes
+// WaitBLPop blocks until the waiter is served or the deadline passes.
+// The deadline is measured on the store's clock, not the wall clock, so a
+// deadline must be built from Store.Now; the wait itself parks on a real timer
+// for the remaining duration.
 // Zero deadline means wait forever
 func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time) (BLPopResult, bool) {
 	if deadline.IsZero() {
@@ -290,7 +307,7 @@ func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time) (BLPopResult, bool
 		return waiter.result, true
 	}
 
-	remaining := time.Until(deadline)
+	remaining := deadline.Sub(s.now())
 	if remaining <= 0 {
 		return s.cancelWaiter(waiter)
 	}
@@ -348,7 +365,7 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 	}
 	var deadline time.Time
 	if timeout > 0 {
-		deadline = time.Now().Add(timeout)
+		deadline = s.now().Add(timeout)
 	}
 	result, found = s.WaitBLPop(waiter, deadline)
 	return result, found, nil
@@ -455,7 +472,7 @@ func (s *Store) Incr(key string) (int64, error) {
 
 func (s *Store) isExpiredEntry(entry Entry) bool {
 	return !entry.ExpiresAt.IsZero() &&
-		!time.Now().Before(entry.ExpiresAt)
+		!s.now().Before(entry.ExpiresAt)
 }
 
 // peekEntryLocked reports key's live entry without changing the store. A stale
