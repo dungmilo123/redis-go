@@ -56,14 +56,27 @@ type Store struct {
 	data     map[string]Entry
 	waiters  map[string][]*Waiter
 	versions map[string]uint64 // per-key version
+	now      func() time.Time
 }
 
 func NewStore() *Store {
+	return newStoreWithClock(time.Now)
+}
+
+// newStoreWithClock builds a store whose expiry decisions read now. Tests
+// inject a fake clock; production always passes time.Now.
+func newStoreWithClock(now func() time.Time) *Store {
 	return &Store{
 		data:     make(map[string]Entry),
 		waiters:  make(map[string][]*Waiter),
 		versions: make(map[string]uint64),
+		now:      now,
 	}
+}
+
+// Now reports the store's current time from its injected clock.
+func (s *Store) Now() time.Time {
+	return s.now()
 }
 
 // Set stores a string value, replacing any existing value and expiry.
@@ -348,7 +361,7 @@ func (s *Store) BLPop(keys []string, timeout time.Duration) (BLPopResult, bool, 
 	}
 	var deadline time.Time
 	if timeout > 0 {
-		deadline = time.Now().Add(timeout)
+		deadline = s.now().Add(timeout)
 	}
 	result, found = s.WaitBLPop(waiter, deadline)
 	return result, found, nil
@@ -455,7 +468,7 @@ func (s *Store) Incr(key string) (int64, error) {
 
 func (s *Store) isExpiredEntry(entry Entry) bool {
 	return !entry.ExpiresAt.IsZero() &&
-		!time.Now().Before(entry.ExpiresAt)
+		!s.now().Before(entry.ExpiresAt)
 }
 
 // peekEntryLocked reports key's live entry without changing the store. A stale

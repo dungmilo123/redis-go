@@ -11,7 +11,14 @@ import (
 // closing requests ends Run's range loop, so no goroutine outlives the test.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	server := NewServer(NewStore())
+	return newTestServerWithClock(t, time.Now)
+}
+
+// newTestServerWithClock starts a real executor over a store driven by now, so
+// tests can advance expiry deterministically.
+func newTestServerWithClock(t *testing.T, now func() time.Time) *Server {
+	t.Helper()
+	server := NewServer(newStoreWithClock(now))
 	go server.Run()
 	t.Cleanup(func() { close(server.requests) })
 	return server

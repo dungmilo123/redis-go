@@ -15,6 +15,29 @@ var (
 	future = func() time.Time { return time.Now().Add(time.Hour) }
 )
 
+// fakeClock is a manually advanced clock shared by tests. Tests move time by
+// Advance instead of sleeping on the wall clock.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{now: time.Unix(1_700_000_000, 0)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 func TestStoreSetGet(t *testing.T) {
 	s := NewStore()
 	if _, ok := s.Get("missing"); ok {
@@ -47,6 +70,23 @@ func TestStoreExpiry(t *testing.T) {
 	s.Set("dead", "v2", time.Time{})
 	if v, ok := s.Get("dead"); !ok || v != "v2" {
 		t.Errorf("Get after overwrite = %q, %v", v, ok)
+	}
+}
+
+// Expiry must follow the store's injected clock: advancing it alone, with no
+// wall-clock sleep, turns a live key into a missing one.
+func TestStoreExpiryUsesInjectedClock(t *testing.T) {
+	clock := newFakeClock()
+	s := newStoreWithClock(clock.Now)
+
+	s.Set("k", "v", s.Now().Add(time.Minute))
+	if v, ok := s.Get("k"); !ok || v != "v" {
+		t.Fatalf("Get before expiry = %q, %v; want v, true", v, ok)
+	}
+
+	clock.Advance(time.Minute)
+	if _, ok := s.Get("k"); ok {
+		t.Fatal("key still found after advancing past its TTL")
 	}
 }
 

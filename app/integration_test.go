@@ -17,11 +17,18 @@ import (
 // loop on a free port; main itself hardcodes :6379.
 func startServer(t *testing.T) string {
 	t.Helper()
+	return startServerWithClock(t, time.Now)
+}
+
+// startServerWithClock serves from a store driven by now, so wire-level tests
+// can advance expiry without wall-clock waits.
+func startServerWithClock(t *testing.T, now func() time.Time) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := NewStore()
+	store := newStoreWithClock(now)
 	server := NewServer(store)
 
 	go server.Run()
@@ -194,29 +201,27 @@ func TestIntegrationSharedAcrossConnections(t *testing.T) {
 }
 
 func TestIntegrationExpiry(t *testing.T) {
-	for _, opt := range []string{"PX", "EX"} {
-		t.Run(opt, func(t *testing.T) {
-			c := dial(t, startServer(t))
-			ttl := "30"
-			if opt == "EX" {
-				ttl = "1"
-			}
-			if got := c.cmd("SET", "k", "v", opt, ttl); got != "+OK\r\n" {
+	tests := []struct {
+		opt     string
+		ttl     string
+		advance time.Duration
+	}{
+		{"PX", "30", 31 * time.Millisecond},
+		{"EX", "1", time.Second + time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.opt, func(t *testing.T) {
+			clock := newFakeClock()
+			c := dial(t, startServerWithClock(t, clock.Now))
+			if got := c.cmd("SET", "k", "v", tt.opt, tt.ttl); got != "+OK\r\n" {
 				t.Fatalf("SET = %q", got)
 			}
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				got := c.cmd("GET", "k")
-				if got == "$-1\r\n" {
-					return
-				}
-				if got != "$1\r\nv\r\n" {
-					t.Fatalf("GET = %q", got)
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("key did not expire")
-				}
-				time.Sleep(10 * time.Millisecond)
+			if got := c.cmd("GET", "k"); got != "$1\r\nv\r\n" {
+				t.Fatalf("GET before TTL = %q, want v", got)
+			}
+			clock.Advance(tt.advance)
+			if got := c.cmd("GET", "k"); got != "$-1\r\n" {
+				t.Fatalf("GET past TTL = %q, want null bulk", got)
 			}
 		})
 	}
