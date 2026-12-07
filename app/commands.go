@@ -4,71 +4,51 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 	"time"
 )
 
+// executeCommand dispatches one command line through the command table, which
+// owns arity validation for normal dispatch and MULTI queueing alike.
 func executeCommand(store *Store, args []string, isInBatchMode bool) CommandResult {
 	if len(args) == 0 {
 		return CommandResult{Response: ErrorValue("ERR empty command")}
 	}
 
-	command := strings.ToUpper(args[0])
-
-	switch command {
-	case "PING":
-		return CommandResult{Response: handlePing(args[1:])}
-	case "ECHO":
-		return CommandResult{Response: handleEcho(args[1:])}
-	case "SET":
-		return CommandResult{Response: handleSet(store, args[1:])}
-	case "GET":
-		return CommandResult{Response: handleGet(store, args[1:])}
-	case "RPUSH":
-		return CommandResult{Response: handleRPush(store, args[1:])}
-	case "LPUSH":
-		return CommandResult{Response: handleLPush(store, args[1:])}
-	case "LPOP":
-		return CommandResult{Response: handleLPop(store, args[1:])}
-	case "LRANGE":
-		return CommandResult{Response: handleLRange(store, args[1:])}
-	case "LLEN":
-		return CommandResult{Response: handleLLen(store, args[1:])}
-	case "BLPOP":
-		return handleBLPop(store, args[1:], isInBatchMode)
-	case "INCR":
-		return CommandResult{Response: handleIncr(store, args[1:])}
-	default:
+	entry, ok := lookupCommand(args[0])
+	if !ok {
 		return CommandResult{Response: ErrorValue(
 			fmt.Sprintf("ERR unknown command '%s'", args[0]))}
 	}
+	if !arityOK(entry, len(args)) {
+		return CommandResult{Response: arityError(args[0])}
+	}
+
+	return entry.run(store, args[1:], isInBatchMode)
 }
 
-func handlePing(args []string) RESPValue {
+func handlePing(_ *Store, args []string, _ bool) CommandResult {
 	switch len(args) {
 	case 0:
-		return Simple("PONG")
+		return CommandResult{Response: Simple("PONG")}
 
 	case 1:
-		return Bulk(args[0])
+		return CommandResult{Response: Bulk(args[0])}
 
 	default:
-		return ErrorValue("ERR wrong number of arguments for 'ping' command")
+		// PING's negative arity sets only the minimum; the optional message is
+		// capped at one argument here.
+		return CommandResult{Response: arityError("ping")}
 	}
 }
 
-func handleEcho(args []string) RESPValue {
-	if len(args) != 1 {
-		return ErrorValue("ERR wrong number of arguments for 'echo' command")
-	}
-
-	return Bulk(args[0])
+func handleEcho(_ *Store, args []string, _ bool) CommandResult {
+	return CommandResult{Response: Bulk(args[0])}
 }
 
-func handleSet(store *Store, args []string) RESPValue {
+func handleSet(store *Store, args []string, _ bool) CommandResult {
 	key, value, opts, err := parseSetArgs(args)
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
 	var expiration time.Time
@@ -79,92 +59,72 @@ func handleSet(store *Store, args []string) RESPValue {
 
 	if opts.NX {
 		if !store.SetIfAbsent(key, value, expiration) {
-			return NullBulk()
+			return CommandResult{Response: NullBulk()}
 		}
-		return Simple("OK")
+		return CommandResult{Response: Simple("OK")}
 	}
 
 	if opts.XX {
 		if !store.SetIfPresent(key, value, expiration) {
-			return NullBulk()
+			return CommandResult{Response: NullBulk()}
 		}
-		return Simple("OK")
+		return CommandResult{Response: Simple("OK")}
 	}
 
 	store.Set(key, value, expiration)
 
-	return Simple("OK")
+	return CommandResult{Response: Simple("OK")}
 }
 
-func handleGet(store *Store, args []string) RESPValue {
-	if len(args) != 1 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'get' command",
-		)
-	}
-
+func handleGet(store *Store, args []string, _ bool) CommandResult {
 	value, exists, err := store.GetString(args[0])
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
 	if !exists {
-		return NullBulk()
+		return CommandResult{Response: NullBulk()}
 	}
 
-	return Bulk(value)
+	return CommandResult{Response: Bulk(value)}
 }
 
-func handleRPush(store *Store, args []string) RESPValue {
-	if len(args) < 2 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'rpush' command",
-		)
-	}
-
+func handleRPush(store *Store, args []string, _ bool) CommandResult {
 	length, err := store.RPush(args[0], args[1:]...)
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
-	return IntegerValue(int64(length))
+	return CommandResult{Response: IntegerValue(int64(length))}
 }
 
-func handleLPush(store *Store, args []string) RESPValue {
-	if len(args) < 2 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'lpush' command",
-		)
-	}
-
+func handleLPush(store *Store, args []string, _ bool) CommandResult {
 	length, err := store.LPush(args[0], args[1:]...)
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
-	return IntegerValue(int64(length))
+	return CommandResult{Response: IntegerValue(int64(length))}
 }
 
-func handleLRange(store *Store, args []string) RESPValue {
-	if len(args) != 3 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'lrange' command",
-		)
-	}
-
+func handleLRange(store *Store, args []string, _ bool) CommandResult {
 	start, err := strconv.Atoi(args[1])
 	if err != nil {
-		return ErrorValue("ERR value is not an integer or out of range")
+		return CommandResult{
+			Response: ErrorValue("ERR value is not an integer or out of range"),
+		}
 	}
 
 	stop, err := strconv.Atoi(args[2])
 	if err != nil {
-		return ErrorValue("ERR value is not an integer or out of range")
+		return CommandResult{
+			Response: ErrorValue("ERR value is not an integer or out of range"),
+		}
 	}
 
 	elements, err := store.LRange(args[0], start, stop)
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
 	items := make([]RESPValue, len(elements))
@@ -172,67 +132,57 @@ func handleLRange(store *Store, args []string) RESPValue {
 		items[i] = Bulk(element)
 	}
 
-	return ArrayValue(items...)
+	return CommandResult{Response: ArrayValue(items...)}
 }
 
-func handleLLen(store *Store, args []string) RESPValue {
-	if len(args) != 1 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'llen' command",
-		)
-	}
-
+func handleLLen(store *Store, args []string, _ bool) CommandResult {
 	length, err := store.LLen(args[0])
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 
-	return IntegerValue(int64(length))
+	return CommandResult{Response: IntegerValue(int64(length))}
 }
 
-func handleLPop(store *Store, args []string) RESPValue {
-	if len(args) < 1 || len(args) > 2 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'lpop' command",
-		)
+func handleLPop(store *Store, args []string, _ bool) CommandResult {
+	// LPOP's negative arity sets only the minimum; the optional count is capped
+	// at one argument here.
+	if len(args) > 2 {
+		return CommandResult{Response: arityError("lpop")}
 	}
 
 	if len(args) == 1 {
 		result, err := store.LPop(args[0], 1)
 		if err != nil {
-			return ErrorValue(err.Error())
+			return CommandResult{Response: ErrorValue(err.Error())}
 		}
 
 		if len(result) == 0 {
-			return NullBulk()
+			return CommandResult{Response: NullBulk()}
 		}
 
-		return Bulk(result[0])
-	} else {
-		count, err := strconv.Atoi(args[1])
-		if err != nil {
-			return ErrorValue("ERR value is not an integer or out of range")
-		}
-		result, err := store.LPop(args[0], count)
-		if err != nil {
-			return ErrorValue(err.Error())
-		}
-		items := make([]RESPValue, len(result))
-		for i, element := range result {
-			items[i] = Bulk(element)
-		}
-		return ArrayValue(items...)
+		return CommandResult{Response: Bulk(result[0])}
 	}
+
+	count, err := strconv.Atoi(args[1])
+	if err != nil {
+		return CommandResult{
+			Response: ErrorValue("ERR value is not an integer or out of range"),
+		}
+	}
+	result, err := store.LPop(args[0], count)
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+	items := make([]RESPValue, len(result))
+	for i, element := range result {
+		items[i] = Bulk(element)
+	}
+	return CommandResult{Response: ArrayValue(items...)}
 }
 
 // handleBLPop never blocks. If nothing is available, it returns a registered waiter plus the absolute deadline, the connection gorountine does the waiting
 func handleBLPop(store *Store, args []string, isInBatchMode bool) CommandResult {
-	if len(args) < 2 {
-		return CommandResult{Response: ErrorValue(
-			"ERR wrong number of arguments for 'blpop' command",
-		)}
-	}
-
 	timeout, err := parseBLPopTimeout(args[len(args)-1])
 	if err != nil {
 		return CommandResult{Response: ErrorValue(err.Error())}
@@ -291,15 +241,10 @@ func parseBLPopTimeout(arg string) (time.Duration, error) {
 	return timeout, nil
 }
 
-func handleIncr(store *Store, args []string) RESPValue {
-	if len(args) != 1 {
-		return ErrorValue(
-			"ERR wrong number of arguments for 'incr' command",
-		)
-	}
+func handleIncr(store *Store, args []string, _ bool) CommandResult {
 	result, err := store.Incr(args[0])
 	if err != nil {
-		return ErrorValue(err.Error())
+		return CommandResult{Response: ErrorValue(err.Error())}
 	}
-	return IntegerValue(result)
+	return CommandResult{Response: IntegerValue(result)}
 }
