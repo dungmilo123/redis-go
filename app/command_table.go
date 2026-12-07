@@ -5,12 +5,11 @@ import (
 	"strings"
 )
 
-// commandEntry is one row of the command table: the command's canonical name,
-// its Redis arity (positive: exact argument count including the command name;
-// negative: minimum argument count), and the handler that runs it. The handler
-// receives args without the command name.
+// commandEntry is one row of the command table: the command's Redis arity
+// (positive: exact argument count including the command name; negative: minimum
+// argument count) and the handler that runs it. The handler receives args
+// without the command name.
 type commandEntry struct {
-	name  string
 	arity int
 	run   func(store *Store, args []string, isInBatchMode bool) CommandResult
 }
@@ -19,17 +18,17 @@ type commandEntry struct {
 // queue-time validation. The transaction verbs (MULTI, DISCARD, EXEC, WATCH,
 // UNWATCH) live in Session.ProcessCommand and are deliberately absent here.
 var commandTable = map[string]commandEntry{
-	"PING":   {name: "PING", arity: -1, run: handlePing},
-	"ECHO":   {name: "ECHO", arity: 2, run: handleEcho},
-	"SET":    {name: "SET", arity: -3, run: handleSet},
-	"GET":    {name: "GET", arity: 2, run: handleGet},
-	"RPUSH":  {name: "RPUSH", arity: -3, run: handleRPush},
-	"LPUSH":  {name: "LPUSH", arity: -3, run: handleLPush},
-	"LPOP":   {name: "LPOP", arity: -2, run: handleLPop},
-	"LRANGE": {name: "LRANGE", arity: 4, run: handleLRange},
-	"LLEN":   {name: "LLEN", arity: 2, run: handleLLen},
-	"BLPOP":  {name: "BLPOP", arity: -3, run: handleBLPop},
-	"INCR":   {name: "INCR", arity: 2, run: handleIncr},
+	"PING":   {arity: -1, run: handlePing},
+	"ECHO":   {arity: 2, run: handleEcho},
+	"SET":    {arity: -3, run: handleSet},
+	"GET":    {arity: 2, run: handleGet},
+	"RPUSH":  {arity: -3, run: handleRPush},
+	"LPUSH":  {arity: -3, run: handleLPush},
+	"LPOP":   {arity: -2, run: handleLPop},
+	"LRANGE": {arity: 4, run: handleLRange},
+	"LLEN":   {arity: 2, run: handleLLen},
+	"BLPOP":  {arity: -3, run: handleBLPop},
+	"INCR":   {arity: 2, run: handleIncr},
 }
 
 func lookupCommand(name string) (commandEntry, bool) {
@@ -62,7 +61,7 @@ func checkCommand(args []string) (RESPValue, bool) {
 		return ErrorValue(fmt.Sprintf("ERR unknown command '%s'", args[0])), false
 	}
 	if !arityOK(entry, len(args)) {
-		return arityError(entry.name), false
+		return arityError(args[0]), false
 	}
 	return Simple("QUEUED"), true
 }

@@ -86,23 +86,15 @@ func TestCommandTableMatchesExecutor(t *testing.T) {
 	}
 
 	for key, entry := range commandTable {
-		if entry.name != key {
-			t.Fatalf("commandTable[%q].name = %q", key, entry.name)
-		}
 		if entry.run == nil {
 			t.Fatalf("commandTable[%q] has no handler", key)
 		}
 	}
 
 	for _, name := range everyCommand {
-		entry, ok := commandTable[name]
-		if !ok {
+		if _, ok := commandTable[name]; !ok {
 			t.Fatalf("%s is missing from commandTable", name)
 		}
-		if entry.name != name {
-			t.Fatalf("commandTable[%q].name = %q", name, entry.name)
-		}
-
 		args, ok := validCall[name]
 		if !ok {
 			t.Fatalf("%s has no valid call in the test table", name)

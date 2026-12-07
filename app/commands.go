@@ -20,7 +20,7 @@ func executeCommand(store *Store, args []string, isInBatchMode bool) CommandResu
 			fmt.Sprintf("ERR unknown command '%s'", args[0]))}
 	}
 	if !arityOK(entry, len(args)) {
-		return CommandResult{Response: arityError(entry.name)}
+		return CommandResult{Response: arityError(args[0])}
 	}
 
 	return entry.run(store, args[1:], isInBatchMode)
