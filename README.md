@@ -4,10 +4,35 @@ A Redis-compatible server written in Go that speaks the RESP protocol.
 
 ## Supported commands
 
-- `PING`
-- `ECHO`
-- `SET key value [EX seconds | PX milliseconds] [NX | XX]`
-- `GET key` (honors key expiry)
+### Connection and core
+
+- `PING [message]` — replies `PONG`, or returns `message` as a bulk string when given.
+- `ECHO message` — returns `message` as a bulk string.
+
+### Strings
+
+- `SET key value [EX seconds | PX milliseconds] [NX | XX]` — `EX`/`PX` set a TTL in seconds/milliseconds, `NX` writes only when the key is absent, and `XX` writes only when it exists. `NX` and `XX` are mutually exclusive, and at most one expiry option is accepted. Returns `OK`, or a nil bulk string when `NX`/`XX` prevented the write.
+- `GET key` — returns the value, or a nil bulk string when the key is absent; expired keys read as absent.
+- `INCR key` — atomically increments the integer stored at `key` and returns the new value, starting from `0` when the key is absent.
+
+### Lists
+
+- `RPUSH key element [element ...]` — appends elements, returns the resulting list length.
+- `LPUSH key element [element ...]` — prepends elements, returns the resulting list length.
+- `LPOP key [count]` — without `count`, removes and returns the head as a bulk string (nil when the list is empty); with `count`, returns an array of up to `count` elements.
+- `LRANGE key start stop` — returns the inclusive range; negative indexes count from the end and out-of-range bounds are clamped.
+- `LLEN key` — returns the list length.
+- `BLPOP key [key ...] timeout` — pops the head of the first non-empty list and returns `[key, element]`; `timeout` is a float in seconds, with `0` blocking forever. Inside `MULTI` it never blocks: `EXEC` returns a nil array when no listed key has an element.
+
+### Transactions
+
+- `MULTI` — starts queueing; each subsequent command replies `QUEUED`.
+- `EXEC` — runs the queue with no other client's commands in between and returns the array of replies. Replies with a nil array when a `WATCH`ed key changed, or with `EXECABORT` when a command failed to queue.
+- `DISCARD` — drops the queue and leaves transaction mode.
+- `WATCH key [key ...]` — makes the next `EXEC` return a nil array if any watched key is modified.
+- `UNWATCH` — clears all watched keys.
+
+Sets and sorted sets are not implemented yet: set and sorted-set commands (`SADD`, `ZADD`, and relatives) return an unknown command error.
 
 ## Build and run
 
