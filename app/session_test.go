@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // newTestServer starts a real executor for the test and stops it afterwards:
@@ -115,5 +117,65 @@ func TestSessionQueueTimeErrorAbortsExec(t *testing.T) {
 		if got := sess.ProcessCommand(st.args); !reflect.DeepEqual(got, st.want) {
 			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
 		}
+	}
+}
+
+// TestSessionBLPopWaitedReplyMatchesImmediate pins that a reply produced after
+// waiting on a registered waiter is byte-identical to the immediate path.
+func TestSessionBLPopWaitedReplyMatchesImmediate(t *testing.T) {
+	server := newTestServer(t)
+	sess := NewSession(server)
+
+	if got := sess.ProcessCommand([]string{"RPUSH", "q", "v"}); !reflect.DeepEqual(got, IntegerValue(1)) {
+		t.Fatalf("RPUSH = %+v, want 1", got)
+	}
+	immediate := sess.ProcessCommand([]string{"BLPOP", "q", "0"})
+
+	// Register a waiter through the executor, serve it from another command,
+	// then resolve it the way the connection goroutine does.
+	pending := server.Submit([]string{"BLPOP", "q", "0"})
+	if pending.Waiter == nil {
+		t.Fatal("BLPOP on an empty list returned no waiter")
+	}
+	if got := server.Submit([]string{"RPUSH", "q", "v"}); !reflect.DeepEqual(got.Response, IntegerValue(1)) {
+		t.Fatalf("RPUSH serving the waiter = %+v, want 1", got.Response)
+	}
+	waited := pending.Await(server.store)
+
+	if want := ArrayValue(Bulk("q"), Bulk("v")); !reflect.DeepEqual(waited, want) {
+		t.Fatalf("waited BLPOP reply = %+v, want %+v", waited, want)
+	}
+
+	var immediateWire, waitedWire bytes.Buffer
+	writeRESP(&immediateWire, immediate)
+	writeRESP(&waitedWire, waited)
+	if got, want := waitedWire.String(), immediateWire.String(); got != want {
+		t.Fatalf("waited BLPOP wire = %q, immediate = %q", got, want)
+	}
+}
+
+// TestSessionBLPopWaitedTimeout pins that a waited result still honors its
+// deadline and leaves no waiter behind.
+func TestSessionBLPopWaitedTimeout(t *testing.T) {
+	server := newTestServer(t)
+
+	pending := server.Submit([]string{"BLPOP", "q", "0.05"})
+	if pending.Waiter == nil {
+		t.Fatal("BLPOP on an empty list returned no waiter")
+	}
+	start := time.Now()
+	if got := pending.Await(server.store); !reflect.DeepEqual(got, NullArrayValue()) {
+		t.Fatalf("timed-out BLPOP = %+v, want a null array", got)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("BLPOP waited %v, want about 50ms", elapsed)
+	}
+
+	// The cancelled waiter must not consume the next push.
+	if got := server.Submit([]string{"RPUSH", "q", "v"}); !reflect.DeepEqual(got.Response, IntegerValue(1)) {
+		t.Fatalf("RPUSH after timeout = %+v, want 1", got.Response)
+	}
+	if got := server.Execute([]string{"BLPOP", "q", "0"}); !reflect.DeepEqual(got, ArrayValue(Bulk("q"), Bulk("v"))) {
+		t.Fatalf("BLPOP after timeout = %+v, want q v", got)
 	}
 }

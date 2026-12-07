@@ -81,11 +81,12 @@ func (sess *Session) ProcessCommand(args []string) RESPValue {
 		if sess.watched == nil {
 			sess.watched = make(map[string]uint64)
 		}
-		snapshot := sess.server.store.WatchVersions(missing)
-		for key, curVersion := range snapshot {
+		// Capture versions in executor order, ahead of any command queued after this WATCH
+		result := sess.server.SubmitWatch(missing)
+		for key, curVersion := range result.Versions {
 			sess.watched[key] = curVersion
 		}
-		return Simple("OK")
+		return result.Response
 
 	case "UNWATCH":
 		if len(args) != 1 {
@@ -107,7 +108,7 @@ func (sess *Session) ProcessCommand(args []string) RESPValue {
 			sess.queue = append(sess.queue, args)
 			return Simple("QUEUED")
 		}
-		return sess.server.Await(sess.server.Submit(args))
+		return sess.server.Execute(args)
 	}
 }
 

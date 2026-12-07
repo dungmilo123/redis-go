@@ -181,6 +181,27 @@ func handleLPop(store *Store, args []string, _ bool) CommandResult {
 	return CommandResult{Response: ArrayValue(items...)}
 }
 
+// blPopReply is the single owner of BLPOP's [key, value] reply shape; the
+// immediate, in-batch, and post-wait paths all return it.
+func blPopReply(result BLPopResult) RESPValue {
+	return ArrayValue(Bulk(result.Key), Bulk(result.Value))
+}
+
+// Await resolves a command result into the reply sent to the client. It blocks
+// the calling connection goroutine while a registered waiter is pending; the
+// executor never calls it.
+func (result CommandResult) Await(store *Store) RESPValue {
+	if result.Waiter == nil {
+		return result.Response
+	}
+
+	r, found := store.WaitBLPop(result.Waiter, result.Deadline)
+	if !found {
+		return NullArrayValue()
+	}
+	return blPopReply(r)
+}
+
 // handleBLPop never blocks. If nothing is available, it returns a registered waiter plus the absolute deadline, the connection gorountine does the waiting
 func handleBLPop(store *Store, args []string, isInBatchMode bool) CommandResult {
 	timeout, err := parseBLPopTimeout(args[len(args)-1])
@@ -199,18 +220,14 @@ func handleBLPop(store *Store, args []string, isInBatchMode bool) CommandResult 
 		if !found {
 			return CommandResult{Response: NullArrayValue()}
 		}
-		return CommandResult{Response: ArrayValue(
-			Bulk(result.Key), Bulk(result.Value),
-		)}
+		return CommandResult{Response: blPopReply(result)}
 	}
 	result, found, waiter, err := store.StartBLPop(keys)
 	if err != nil {
 		return CommandResult{Response: ErrorValue(err.Error())}
 	}
 	if found {
-		return CommandResult{Response: ArrayValue(
-			Bulk(result.Key), Bulk(result.Value),
-		)}
+		return CommandResult{Response: blPopReply(result)}
 	}
 
 	// Zero deadline == wait forever. Otherwise compute the absolute deadline now, so any scheduling delay between registering the waiter and calling WaitBLPop does not extend the effective timeout
