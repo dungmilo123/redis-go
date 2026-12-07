@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,8 +13,8 @@ import (
 	"time"
 )
 
-// startServer runs the real connection handler behind an accept loop
-// (the same loop main uses) on a free port; main itself hardcodes :6379.
+// startServer runs the real connection handler behind the production accept
+// loop on a free port; main itself hardcodes :6379.
 func startServer(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -24,17 +25,43 @@ func startServer(t *testing.T) string {
 	server := NewServer(store)
 
 	go server.Run()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go handleConn(conn, server)
-		}
-	}()
+	go serve(ln, server)
 	t.Cleanup(func() { ln.Close() })
 	return ln.Addr().String()
+}
+
+// flakyListener fails its first accepts with a transient error, then delegates
+// to the real listener, mimicking fd exhaustion under connection pressure.
+type flakyListener struct {
+	net.Listener
+	failures int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.failures > 0 {
+		l.failures--
+		return nil, errors.New("accept: resource temporarily unavailable")
+	}
+	return l.Listener.Accept()
+}
+
+// A failed accept must not end the loop: clients arriving after transient
+// accept errors are still served.
+func TestServeRetriesAcceptErrors(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	server := NewServer(NewStore())
+	go server.Run()
+	go serve(&flakyListener{Listener: ln, failures: 3}, server)
+
+	c := dial(t, ln.Addr().String())
+	if got := c.cmd("PING"); got != "+PONG\r\n" {
+		t.Fatalf("PING after transient accept errors = %q, want +PONG", got)
+	}
 }
 
 type client struct {
