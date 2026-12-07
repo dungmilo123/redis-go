@@ -63,8 +63,9 @@ func NewStore() *Store {
 	return newStoreWithClock(time.Now)
 }
 
-// newStoreWithClock builds a store whose expiry decisions read now. Tests
-// inject a fake clock; production always passes time.Now.
+// newStoreWithClock builds a store whose time-dependent decisions — expiry
+// checks, SET EX/PX expirations, and BLPOP deadlines — read now. Tests inject a
+// fake clock; production always passes time.Now.
 func newStoreWithClock(now func() time.Time) *Store {
 	return &Store{
 		data:     make(map[string]Entry),
@@ -295,7 +296,10 @@ func (s *Store) StartBLPop(keys []string) (BLPopResult, bool, *Waiter, error) {
 	return BLPopResult{}, false, waiter, nil
 }
 
-// WaitBLPop blocks until the waiter is served or the deadline passes
+// WaitBLPop blocks until the waiter is served or the deadline passes.
+// The deadline is measured on the store's clock, not the wall clock, so a
+// deadline must be built from Store.Now; the wait itself parks on a real timer
+// for the remaining duration.
 // Zero deadline means wait forever
 func (s *Store) WaitBLPop(waiter *Waiter, deadline time.Time) (BLPopResult, bool) {
 	if deadline.IsZero() {

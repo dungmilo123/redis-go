@@ -15,7 +15,7 @@ func newTestServer(t *testing.T) *Server {
 }
 
 // newTestServerWithClock starts a real executor over a store driven by now, so
-// tests can advance expiry deterministically.
+// tests can advance time deterministically.
 func newTestServerWithClock(t *testing.T, now func() time.Time) *Server {
 	t.Helper()
 	server := NewServer(newStoreWithClock(now))
