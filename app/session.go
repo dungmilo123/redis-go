@@ -7,6 +7,7 @@ type Session struct {
 	inMulti bool
 	queue   [][]string
 	abort   bool
+	watched map[string]uint64
 }
 
 func NewSession(server *Server) *Session {
@@ -44,13 +45,57 @@ func (sess *Session) ProcessCommand(args []string) RESPValue {
 		}
 		dirty := sess.abort
 		curQueue := sess.queue
+		curWatched := sess.watched
 		sess.resetSession()
 		// multi already have an error command
 		if dirty {
 			return ErrorValue("EXECABORT Transaction discarded because of previous errors.")
 		}
-		reply := sess.server.SubmitBatch(curQueue)
+		reply := sess.server.SubmitBatch(curQueue, curWatched)
 		return reply
+
+	case "WATCH":
+		if len(args) < 2 {
+			if sess.inMulti {
+				sess.abort = true
+			}
+			return ErrorValue("ERR wrong number of arguments for 'watch' command")
+		}
+		if sess.inMulti {
+			return ErrorValue("ERR WATCH inside MULTI is not allowed")
+		}
+
+		// a re-WATCH must not refreshed the current watched list version count
+		requestToWatch := args[1:]
+		var missing []string // key that are requested to watch but are not in the watched list
+		for _, key := range requestToWatch {
+			if _, exists := sess.watched[key]; !exists {
+				missing = append(missing, key)
+			}
+		}
+		// if no key is missing, skip the store call and return
+		if len(missing) == 0 {
+			return Simple("OK")
+		}
+
+		if sess.watched == nil {
+			sess.watched = make(map[string]uint64)
+		}
+		snapshot := sess.server.store.WatchVersions(missing)
+		for key, curVersion := range snapshot {
+			sess.watched[key] = curVersion
+		}
+		return Simple("OK")
+
+	case "UNWATCH":
+		if len(args) != 1 {
+			if sess.inMulti {
+				sess.abort = true
+			}
+			return ErrorValue("ERR wrong number of arguments for 'unwatch' command")
+		}
+		sess.watched = nil
+		return Simple("OK")
 
 	default:
 		if sess.inMulti {
@@ -70,4 +115,5 @@ func (sess *Session) resetSession() {
 	sess.inMulti = false
 	sess.queue = nil
 	sess.abort = false
+	sess.watched = nil
 }
