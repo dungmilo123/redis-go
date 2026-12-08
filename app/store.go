@@ -665,6 +665,13 @@ func (s *Store) SAdd(key string, members ...string) (int, error) {
 			added++
 		}
 	}
+
+	// A duplicate-only SADD changes nothing, so it must not bump the key's
+	// version and invalidate a WATCH.
+	if added == 0 {
+		return 0, nil
+	}
+
 	s.putEntryLocked(key, entry)
 
 	return added, nil
@@ -705,6 +712,12 @@ func (s *Store) SRem(key string, members ...string) (int, error) {
 			delete(entry.Set, member)
 			removed++
 		}
+	}
+
+	// A SREM that matches no member changes nothing, so it must not bump the
+	// key's version and invalidate a WATCH.
+	if removed == 0 {
+		return 0, nil
 	}
 
 	if len(entry.Set) == 0 {

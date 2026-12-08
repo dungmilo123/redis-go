@@ -125,6 +125,59 @@ func TestExecuteRPushLRangeSequence(t *testing.T) {
 	}
 }
 
+func TestExecuteSetSequence(t *testing.T) {
+	s := NewStore()
+
+	steps := []struct {
+		args []string
+		want RESPValue
+	}{
+		{[]string{"SADD", "k", "a", "b", "a"}, IntegerValue(2)},
+		{[]string{"SISMEMBER", "k", "a"}, IntegerValue(1)},
+		{[]string{"SISMEMBER", "k", "z"}, IntegerValue(0)},
+		{[]string{"SISMEMBER", "missing", "a"}, IntegerValue(0)},
+		{[]string{"SADD", "k", "b", "c"}, IntegerValue(1)},
+		{[]string{"SREM", "k", "b", "z"}, IntegerValue(1)},
+		{[]string{"SISMEMBER", "k", "b"}, IntegerValue(0)},
+		{[]string{"SREM", "k", "a", "c"}, IntegerValue(2)},
+		{[]string{"SISMEMBER", "k", "a"}, IntegerValue(0)},
+	}
+
+	for i, st := range steps {
+		got := run(s, st.args)
+		if !reflect.DeepEqual(got, st.want) {
+			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
+		}
+	}
+}
+
+func TestExecuteSetWrongType(t *testing.T) {
+	s := NewStore()
+	want := ErrorValue("WRONGTYPE Operation against a key holding the wrong kind of value")
+
+	run(s, []string{"SET", "string", "value"})
+
+	for _, args := range [][]string{
+		{"SADD", "string", "a"},
+		{"SISMEMBER", "string", "a"},
+		{"SREM", "string", "a"},
+	} {
+		if got := run(s, args); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%v: got %+v, want %+v", args, got, want)
+		}
+	}
+
+	run(s, []string{"SADD", "set", "a"})
+	for _, args := range [][]string{
+		{"GET", "set"},
+		{"LPUSH", "set", "x"},
+	} {
+		if got := run(s, args); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%v: got %+v, want %+v", args, got, want)
+		}
+	}
+}
+
 func TestExecuteWrongType(t *testing.T) {
 	s := NewStore()
 

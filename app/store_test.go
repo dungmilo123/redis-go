@@ -858,6 +858,174 @@ func TestStoreConcurrentIncr(t *testing.T) {
 	}
 }
 
+func TestStoreSAdd(t *testing.T) {
+	s := NewStore()
+
+	added, err := s.SAdd("set", "a", "b", "a")
+	if err != nil {
+		t.Fatalf("SAdd returned error: %v", err)
+	}
+	if added != 2 {
+		t.Fatalf("SAdd added = %d, want 2", added)
+	}
+
+	added, err = s.SAdd("set", "b", "c")
+	if err != nil {
+		t.Fatalf("SAdd returned error: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("SAdd added = %d, want 1", added)
+	}
+
+	for _, member := range []string{"a", "b", "c"} {
+		found, err := s.SIsMember("set", member)
+		if err != nil {
+			t.Fatalf("SIsMember(%q) returned error: %v", member, err)
+		}
+		if !found {
+			t.Fatalf("SIsMember(%q) = false, want true", member)
+		}
+	}
+}
+
+// A write over a stale key replaces the whole entry: members of the expired
+// value do not survive into the new set.
+func TestStoreSAddReplacesExpiredKey(t *testing.T) {
+	s := NewStore()
+	s.Set("set", "old", past())
+
+	added, err := s.SAdd("set", "a")
+	if err != nil {
+		t.Fatalf("SAdd returned error: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("SAdd added = %d, want 1", added)
+	}
+
+	if found, err := s.SIsMember("set", "old"); err != nil || found {
+		t.Fatalf("SIsMember(stale member) = %v, %v; want false, nil", found, err)
+	}
+}
+
+func TestStoreSIsMember(t *testing.T) {
+	s := NewStore()
+
+	found, err := s.SIsMember("missing", "a")
+	if err != nil {
+		t.Fatalf("SIsMember on missing key returned error: %v", err)
+	}
+	if found {
+		t.Fatal("SIsMember on missing key = true, want false")
+	}
+
+	if _, err := s.SAdd("set", "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	found, err = s.SIsMember("set", "a")
+	if err != nil {
+		t.Fatalf("SIsMember returned error: %v", err)
+	}
+	if !found {
+		t.Fatal("SIsMember on present member = false, want true")
+	}
+
+	found, err = s.SIsMember("set", "z")
+	if err != nil {
+		t.Fatalf("SIsMember returned error: %v", err)
+	}
+	if found {
+		t.Fatal("SIsMember on absent member = true, want false")
+	}
+}
+
+func TestStoreSRem(t *testing.T) {
+	s := NewStore()
+
+	removed, err := s.SRem("missing", "a")
+	if err != nil {
+		t.Fatalf("SRem on missing key returned error: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("SRem on missing key = %d, want 0", removed)
+	}
+
+	if _, err := s.SAdd("set", "a", "b", "c"); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err = s.SRem("set", "b", "z")
+	if err != nil {
+		t.Fatalf("SRem returned error: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("SRem removed = %d, want 1", removed)
+	}
+
+	found, err := s.SIsMember("set", "b")
+	if err != nil {
+		t.Fatalf("SIsMember returned error: %v", err)
+	}
+	if found {
+		t.Fatal("removed member still present")
+	}
+
+	for _, member := range []string{"a", "c"} {
+		found, err := s.SIsMember("set", member)
+		if err != nil {
+			t.Fatalf("SIsMember(%q) returned error: %v", member, err)
+		}
+		if !found {
+			t.Fatalf("SIsMember(%q) = false, want true", member)
+		}
+	}
+}
+
+func TestStoreSRemDeletesEmptySet(t *testing.T) {
+	s := NewStore()
+	if _, err := s.SAdd("set", "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := s.SRem("set", "a", "b")
+	if err != nil {
+		t.Fatalf("SRem returned error: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("SRem removed = %d, want 2", removed)
+	}
+	if _, exists := s.data["set"]; exists {
+		t.Fatal("empty set key kept")
+	}
+
+	// Deleting the emptied key frees the name for another type.
+	if _, err := s.RPush("set", "x"); err != nil {
+		t.Fatalf("RPush after set deletion returned error: %v", err)
+	}
+}
+
+func TestStoreSetWrongType(t *testing.T) {
+	s := NewStore()
+	s.Set("string", "value", time.Time{})
+
+	if _, err := s.SAdd("string", "a"); err != ErrWrongType {
+		t.Fatalf("SAdd error = %v, want %v", err, ErrWrongType)
+	}
+	if _, err := s.SIsMember("string", "a"); err != ErrWrongType {
+		t.Fatalf("SIsMember error = %v, want %v", err, ErrWrongType)
+	}
+	if _, err := s.SRem("string", "a"); err != ErrWrongType {
+		t.Fatalf("SRem error = %v, want %v", err, ErrWrongType)
+	}
+
+	if _, err := s.RPush("list", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SAdd("list", "a"); err != ErrWrongType {
+		t.Fatalf("SAdd on list error = %v, want %v", err, ErrWrongType)
+	}
+}
+
 // TestStoreVersionLifecycle pins the entry-lifecycle invariant: one mutation
 // bumps the key version exactly once, lazy expiry bumps exactly once, and a
 // read that does not expire never bumps.
@@ -971,6 +1139,41 @@ func TestStoreVersionLifecycle(t *testing.T) {
 			want:  1,
 		},
 		{
+			name: "SAdd creates set",
+			act:  func(_ *testing.T, s *Store) { s.SAdd("k", "a") },
+			want: 1,
+		},
+		{
+			name:  "SAdd adds member to live set",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SAdd("k", "b") },
+			want:  1,
+		},
+		{
+			name:  "SAdd replaces expired entry",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.SAdd("k", "a") },
+			want:  1,
+		},
+		{
+			name:  "SRem removes member",
+			setup: func(s *Store) { s.SAdd("k", "a", "b") },
+			act:   func(_ *testing.T, s *Store) { s.SRem("k", "a") },
+			want:  1,
+		},
+		{
+			name:  "SRem deletes emptied set",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SRem("k", "a") },
+			want:  1,
+		},
+		{
+			name:  "SRem expires stale key",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.SRem("k", "a") },
+			want:  1,
+		},
+		{
 			name:  "TryBLPop deletes emptied list",
 			setup: func(s *Store) { s.RPush("k", "a") },
 			act: func(t *testing.T, s *Store) {
@@ -1017,6 +1220,12 @@ func TestStoreVersionLifecycle(t *testing.T) {
 			want:  1,
 		},
 		{
+			name:  "SIsMember expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.SIsMember("k", "a") },
+			want:  1,
+		},
+		{
 			name:  "WatchVersions expiry bumps",
 			setup: func(s *Store) { s.Set("k", "old", past()) },
 			act: func(_ *testing.T, s *Store) {
@@ -1053,6 +1262,12 @@ func TestStoreVersionLifecycle(t *testing.T) {
 			name:  "LLen live read does not bump",
 			setup: func(s *Store) { s.RPush("k", "a") },
 			act:   func(_ *testing.T, s *Store) { s.LLen("k") },
+			want:  0,
+		},
+		{
+			name:  "SIsMember live read does not bump",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SIsMember("k", "a") },
 			want:  0,
 		},
 		{
@@ -1094,6 +1309,28 @@ func TestStoreVersionLifecycle(t *testing.T) {
 			setup: func(s *Store) { s.RPush("k", "a") },
 			act:   func(_ *testing.T, s *Store) { s.LPop("k", 0) },
 			want:  0,
+		},
+		{
+			name:  "SAdd duplicate-only does not bump",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SAdd("k", "a") },
+			want:  0,
+		},
+		{
+			name:  "SRem missing member does not bump",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SRem("k", "z") },
+			want:  0,
+		},
+		{
+			name:  "SAdd wrong type rejection does not bump",
+			setup: func(s *Store) { s.Set("k", "v", time.Time{}) },
+			act: func(t *testing.T, s *Store) {
+				if _, err := s.SAdd("k", "a"); err != ErrWrongType {
+					t.Fatalf("SAdd error = %v, want %v", err, ErrWrongType)
+				}
+			},
+			want: 0,
 		},
 		{
 			name: "missing key read does not bump",

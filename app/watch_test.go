@@ -92,6 +92,46 @@ func TestSessionWatchAbortsOnListWrite(t *testing.T) {
 	})
 }
 
+func TestSessionWatchAbortsOnSetWrite(t *testing.T) {
+	server := newTestServer(t)
+	a, b := NewSession(server), NewSession(server)
+
+	runSessionSteps(t, a, []sessionStep{
+		{[]string{"WATCH", "set"}, Simple("OK")},
+	})
+	runSessionSteps(t, b, []sessionStep{
+		{[]string{"SADD", "set", "a"}, IntegerValue(1)},
+	})
+	runSessionSteps(t, a, []sessionStep{
+		{[]string{"MULTI"}, Simple("OK")},
+		{[]string{"SET", "x", "1"}, Simple("QUEUED")},
+		{[]string{"EXEC"}, NullArrayValue()},
+	})
+}
+
+func TestSessionWatchIgnoresNoopSetWrites(t *testing.T) {
+	server := newTestServer(t)
+	a, b := NewSession(server), NewSession(server)
+
+	runSessionSteps(t, b, []sessionStep{
+		{[]string{"SADD", "set", "a"}, IntegerValue(1)},
+	})
+	runSessionSteps(t, a, []sessionStep{
+		{[]string{"WATCH", "set"}, Simple("OK")},
+	})
+	runSessionSteps(t, b, []sessionStep{
+		// A duplicate SADD and a SREM of an absent member change nothing, so
+		// the watcher's EXEC still runs.
+		{[]string{"SADD", "set", "a"}, IntegerValue(0)},
+		{[]string{"SREM", "set", "z"}, IntegerValue(0)},
+	})
+	runSessionSteps(t, a, []sessionStep{
+		{[]string{"MULTI"}, Simple("OK")},
+		{[]string{"SET", "x", "1"}, Simple("QUEUED")},
+		{[]string{"EXEC"}, ArrayValue(Simple("OK"))},
+	})
+}
+
 func TestSessionWatchAccumulates(t *testing.T) {
 	server := newTestServer(t)
 	a, b := NewSession(server), NewSession(server)

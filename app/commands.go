@@ -276,17 +276,14 @@ func handleSAdd(store *Store, args []string, _ bool) CommandResult {
 }
 
 func handleSIsMember(store *Store, args []string, _ bool) CommandResult {
-	IsMember, err := store.SIsMember(args[0], args[1])
+	isMember, err := store.SIsMember(args[0], args[1])
 	if err != nil {
 		return CommandResult{Response: ErrorValue(err.Error())}
 	}
-	var result RESPValue
-	if IsMember {
-		result = IntegerValue(1)
-	} else {
-		result = IntegerValue(0)
+	if isMember {
+		return CommandResult{Response: IntegerValue(1)}
 	}
-	return CommandResult{Response: result}
+	return CommandResult{Response: IntegerValue(0)}
 }
 
 func handleSRem(store *Store, args []string, _ bool) CommandResult {
