@@ -728,3 +728,43 @@ func (s *Store) SRem(key string, members ...string) (int, error) {
 
 	return removed, nil
 }
+
+// SMembers returns every member of the set stored at key. Set iteration order
+// is unspecified, so callers must not rely on the order.
+func (s *Store) SMembers(key string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.liveEntryLocked(key)
+	if !exists {
+		return []string{}, nil
+	}
+
+	if entry.Type != SetValue {
+		return nil, ErrWrongType
+	}
+
+	members := make([]string, 0, len(entry.Set))
+	for member := range entry.Set {
+		members = append(members, member)
+	}
+
+	return members, nil
+}
+
+// SCard returns the number of members in the set stored at key.
+func (s *Store) SCard(key string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.liveEntryLocked(key)
+	if !exists {
+		return 0, nil
+	}
+
+	if entry.Type != SetValue {
+		return 0, ErrWrongType
+	}
+
+	return len(entry.Set), nil
+}

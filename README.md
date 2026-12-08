@@ -29,6 +29,8 @@ A Redis-compatible server written in Go that speaks the RESP protocol.
 - `SADD key member [member ...]` — adds members and returns how many were newly added; duplicates are ignored.
 - `SISMEMBER key member` — returns `1` when the member belongs to the set, `0` when it does not or the key is absent.
 - `SREM key member [member ...]` — removes members and returns how many were removed; the key is deleted once the set becomes empty.
+- `SMEMBERS key` — returns every member as an array (order unspecified); a missing key returns an empty array.
+- `SCARD key` — returns the number of members in the set.
 
 ### Transactions
 

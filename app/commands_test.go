@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -151,6 +152,62 @@ func TestExecuteSetSequence(t *testing.T) {
 	}
 }
 
+// setMembers normalizes an SMEMBERS reply: set iteration order is unspecified,
+// so the reply is read as a sorted bulk-string slice.
+func setMembers(t *testing.T, reply RESPValue) []string {
+	t.Helper()
+	if reply.Type != Array {
+		t.Fatalf("SMEMBERS reply type = %v, want array", reply.Type)
+	}
+
+	members := make([]string, len(reply.Array))
+	for i, item := range reply.Array {
+		if item.Type != BulkString {
+			t.Fatalf("SMEMBERS item = %+v, want bulk string", item)
+		}
+		members[i] = item.Str
+	}
+	sort.Strings(members)
+
+	return members
+}
+
+func TestExecuteSetReadSequence(t *testing.T) {
+	s := NewStore()
+
+	steps := []struct {
+		args []string
+		want RESPValue
+	}{
+		{[]string{"SADD", "k", "a", "b", "c"}, IntegerValue(3)},
+		{[]string{"SCARD", "k"}, IntegerValue(3)},
+		{[]string{"SCARD", "missing"}, IntegerValue(0)},
+	}
+
+	for i, st := range steps {
+		got := run(s, st.args)
+		if !reflect.DeepEqual(got, st.want) {
+			t.Fatalf("step %d %v: got %+v, want %+v", i, st.args, got, st.want)
+		}
+	}
+
+	if got := setMembers(t, run(s, []string{"SMEMBERS", "k"})); !reflect.DeepEqual(got, []string{"a", "b", "c"}) {
+		t.Fatalf("SMEMBERS = %v, want [a b c]", got)
+	}
+	if got := setMembers(t, run(s, []string{"SMEMBERS", "missing"})); len(got) != 0 {
+		t.Fatalf("SMEMBERS on missing key = %v, want empty", got)
+	}
+
+	run(s, []string{"SREM", "k", "b"})
+
+	if got := run(s, []string{"SCARD", "k"}); !reflect.DeepEqual(got, IntegerValue(2)) {
+		t.Fatalf("SCARD after SREM = %+v, want 2", got)
+	}
+	if got := setMembers(t, run(s, []string{"SMEMBERS", "k"})); !reflect.DeepEqual(got, []string{"a", "c"}) {
+		t.Fatalf("SMEMBERS after SREM = %v, want [a c]", got)
+	}
+}
+
 func TestExecuteSetWrongType(t *testing.T) {
 	s := NewStore()
 	want := ErrorValue("WRONGTYPE Operation against a key holding the wrong kind of value")
@@ -161,6 +218,8 @@ func TestExecuteSetWrongType(t *testing.T) {
 		{"SADD", "string", "a"},
 		{"SISMEMBER", "string", "a"},
 		{"SREM", "string", "a"},
+		{"SMEMBERS", "string"},
+		{"SCARD", "string"},
 	} {
 		if got := run(s, args); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%v: got %+v, want %+v", args, got, want)

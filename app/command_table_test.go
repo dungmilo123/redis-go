@@ -24,6 +24,8 @@ var everyCommand = []string{
 	"SADD",
 	"SISMEMBER",
 	"SREM",
+	"SMEMBERS",
+	"SCARD",
 }
 
 var transactionVerbs = []string{"MULTI", "DISCARD", "EXEC", "WATCH", "UNWATCH"}
@@ -44,6 +46,8 @@ var validCall = map[string][]string{
 	"SADD":      {"SADD", "k", "a"},
 	"SISMEMBER": {"SISMEMBER", "k", "a"},
 	"SREM":      {"SREM", "k", "a"},
+	"SMEMBERS":  {"SMEMBERS", "k"},
+	"SCARD":     {"SCARD", "k"},
 }
 
 type wrongArityCase struct {
@@ -75,6 +79,14 @@ var wrongArityCalls = map[string][]wrongArityCase{
 		{[]string{"SISMEMBER", "k", "a", "b"}, true},
 	},
 	"SREM": {{[]string{"SREM"}, true}, {[]string{"SREM", "k"}, true}},
+	"SMEMBERS": {
+		{[]string{"SMEMBERS"}, true},
+		{[]string{"SMEMBERS", "k", "x"}, true},
+	},
+	"SCARD": {
+		{[]string{"SCARD"}, true},
+		{[]string{"SCARD", "k", "x"}, true},
+	},
 }
 
 // wantArityError formats the client-visible message independently of the

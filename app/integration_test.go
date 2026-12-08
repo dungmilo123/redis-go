@@ -343,6 +343,11 @@ func TestIntegrationSets(t *testing.T) {
 			want: ":1\r\n",
 		},
 		{
+			name: "SCARD counts members",
+			args: []string{"SCARD", "s"},
+			want: ":3\r\n",
+		},
+		{
 			name: "SISMEMBER present",
 			args: []string{"SISMEMBER", "s", "c"},
 			want: ":1\r\n",
@@ -363,9 +368,29 @@ func TestIntegrationSets(t *testing.T) {
 			want: ":1\r\n",
 		},
 		{
+			name: "SCARD after SREM",
+			args: []string{"SCARD", "s"},
+			want: ":2\r\n",
+		},
+		{
 			name: "SREM last members delete key",
 			args: []string{"SREM", "s", "b", "c"},
 			want: ":2\r\n",
+		},
+		{
+			name: "SCARD after delete",
+			args: []string{"SCARD", "s"},
+			want: ":0\r\n",
+		},
+		{
+			name: "SCARD missing key",
+			args: []string{"SCARD", "missing"},
+			want: ":0\r\n",
+		},
+		{
+			name: "SMEMBERS deleted set",
+			args: []string{"SMEMBERS", "s"},
+			want: "*0\r\n",
 		},
 		{
 			name: "SISMEMBER after delete",
@@ -393,8 +418,28 @@ func TestIntegrationSets(t *testing.T) {
 			want: wrongType,
 		},
 		{
+			name: "SMEMBERS on string",
+			args: []string{"SMEMBERS", "string"},
+			want: wrongType,
+		},
+		{
+			name: "SCARD on string",
+			args: []string{"SCARD", "string"},
+			want: wrongType,
+		},
+		{
 			name: "SADD creates second set",
 			args: []string{"SADD", "s2", "a"},
+			want: ":1\r\n",
+		},
+		{
+			name: "SMEMBERS single member",
+			args: []string{"SMEMBERS", "s2"},
+			want: "*1\r\n$1\r\na\r\n",
+		},
+		{
+			name: "SCARD single member",
+			args: []string{"SCARD", "s2"},
 			want: ":1\r\n",
 		},
 		{
@@ -415,6 +460,11 @@ func TestIntegrationSets(t *testing.T) {
 		{
 			name: "SISMEMBER after overwrite",
 			args: []string{"SISMEMBER", "s2", "a"},
+			want: wrongType,
+		},
+		{
+			name: "SMEMBERS after overwrite",
+			args: []string{"SMEMBERS", "s2"},
 			want: wrongType,
 		},
 	}
