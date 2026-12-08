@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
 	"strconv"
 	"sync"
 	"testing"
@@ -1004,6 +1005,82 @@ func TestStoreSRemDeletesEmptySet(t *testing.T) {
 	}
 }
 
+func TestStoreSMembers(t *testing.T) {
+	s := NewStore()
+
+	members, err := s.SMembers("missing")
+	if err != nil {
+		t.Fatalf("SMembers on missing key returned error: %v", err)
+	}
+	if len(members) != 0 {
+		t.Fatalf("SMembers on missing key = %v, want empty", members)
+	}
+
+	if _, err := s.SAdd("set", "a", "b", "c"); err != nil {
+		t.Fatal(err)
+	}
+
+	members, err = s.SMembers("set")
+	if err != nil {
+		t.Fatalf("SMembers returned error: %v", err)
+	}
+	sort.Strings(members)
+	if want := []string{"a", "b", "c"}; !reflect.DeepEqual(members, want) {
+		t.Fatalf("SMembers = %v, want %v", members, want)
+	}
+
+	if _, err := s.SRem("set", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	members, err = s.SMembers("set")
+	if err != nil {
+		t.Fatalf("SMembers returned error: %v", err)
+	}
+	sort.Strings(members)
+	if want := []string{"a", "c"}; !reflect.DeepEqual(members, want) {
+		t.Fatalf("SMembers after SRem = %v, want %v", members, want)
+	}
+}
+
+func TestStoreSCard(t *testing.T) {
+	s := NewStore()
+
+	card, err := s.SCard("missing")
+	if err != nil {
+		t.Fatalf("SCard on missing key returned error: %v", err)
+	}
+	if card != 0 {
+		t.Fatalf("SCard on missing key = %d, want 0", card)
+	}
+
+	if _, err := s.SAdd("set", "a", "b", "c"); err != nil {
+		t.Fatal(err)
+	}
+
+	card, err = s.SCard("set")
+	if err != nil {
+		t.Fatalf("SCard returned error: %v", err)
+	}
+	if card != 3 {
+		t.Fatalf("SCard = %d, want 3", card)
+	}
+
+	if _, err := s.SAdd("set", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if card, _ := s.SCard("set"); card != 3 {
+		t.Fatalf("SCard after duplicate SAdd = %d, want 3", card)
+	}
+
+	if _, err := s.SRem("set", "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if card, _ := s.SCard("set"); card != 1 {
+		t.Fatalf("SCard after SRem = %d, want 1", card)
+	}
+}
+
 func TestStoreSetWrongType(t *testing.T) {
 	s := NewStore()
 	s.Set("string", "value", time.Time{})
@@ -1016,6 +1093,12 @@ func TestStoreSetWrongType(t *testing.T) {
 	}
 	if _, err := s.SRem("string", "a"); err != ErrWrongType {
 		t.Fatalf("SRem error = %v, want %v", err, ErrWrongType)
+	}
+	if _, err := s.SMembers("string"); err != ErrWrongType {
+		t.Fatalf("SMembers error = %v, want %v", err, ErrWrongType)
+	}
+	if _, err := s.SCard("string"); err != ErrWrongType {
+		t.Fatalf("SCard error = %v, want %v", err, ErrWrongType)
 	}
 
 	if _, err := s.RPush("list", "a"); err != nil {
@@ -1226,6 +1309,18 @@ func TestStoreVersionLifecycle(t *testing.T) {
 			want:  1,
 		},
 		{
+			name:  "SMembers expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.SMembers("k") },
+			want:  1,
+		},
+		{
+			name:  "SCard expiry bumps",
+			setup: func(s *Store) { s.Set("k", "old", past()) },
+			act:   func(_ *testing.T, s *Store) { s.SCard("k") },
+			want:  1,
+		},
+		{
 			name:  "WatchVersions expiry bumps",
 			setup: func(s *Store) { s.Set("k", "old", past()) },
 			act: func(_ *testing.T, s *Store) {
@@ -1268,6 +1363,18 @@ func TestStoreVersionLifecycle(t *testing.T) {
 			name:  "SIsMember live read does not bump",
 			setup: func(s *Store) { s.SAdd("k", "a") },
 			act:   func(_ *testing.T, s *Store) { s.SIsMember("k", "a") },
+			want:  0,
+		},
+		{
+			name:  "SMembers live read does not bump",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SMembers("k") },
+			want:  0,
+		},
+		{
+			name:  "SCard live read does not bump",
+			setup: func(s *Store) { s.SAdd("k", "a") },
+			act:   func(_ *testing.T, s *Store) { s.SCard("k") },
 			want:  0,
 		},
 		{

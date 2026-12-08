@@ -294,3 +294,26 @@ func handleSRem(store *Store, args []string, _ bool) CommandResult {
 
 	return CommandResult{Response: IntegerValue(int64(removed))}
 }
+
+func handleSMembers(store *Store, args []string, _ bool) CommandResult {
+	members, err := store.SMembers(args[0])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+
+	result := make([]RESPValue, len(members))
+	for i, m := range members {
+		result[i] = Bulk(m)
+	}
+
+	return CommandResult{Response: ArrayValue(result...)}
+}
+
+func handleSCard(store *Store, args []string, _ bool) CommandResult {
+	card, err := store.SCard(args[0])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+
+	return CommandResult{Response: IntegerValue(int64(card))}
+}
