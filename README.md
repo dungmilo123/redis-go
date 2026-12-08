@@ -24,6 +24,12 @@ A Redis-compatible server written in Go that speaks the RESP protocol.
 - `LLEN key` — returns the list length.
 - `BLPOP key [key ...] timeout` — pops the head of the first non-empty list and returns `[key, element]`; `timeout` is a float in seconds, with `0` blocking forever. Inside `MULTI` it never blocks: `EXEC` returns a nil array when no listed key has an element.
 
+### Sets
+
+- `SADD key member [member ...]` — adds members and returns how many were newly added; duplicates are ignored.
+- `SISMEMBER key member` — returns `1` when the member belongs to the set, `0` when it does not or the key is absent.
+- `SREM key member [member ...]` — removes members and returns how many were removed; the key is deleted once the set becomes empty.
+
 ### Transactions
 
 - `MULTI` — starts queueing; each subsequent command replies `QUEUED`.
@@ -32,7 +38,7 @@ A Redis-compatible server written in Go that speaks the RESP protocol.
 - `WATCH key [key ...]` — makes the next `EXEC` return a nil array if any watched key is modified.
 - `UNWATCH` — clears all watched keys.
 
-Sets and sorted sets are not implemented yet: set and sorted-set commands (`SADD`, `ZADD`, and relatives) return an unknown command error.
+Sorted sets are not implemented yet: sorted-set commands (`ZADD` and relatives) return an unknown command error.
 
 ## Build and run
 

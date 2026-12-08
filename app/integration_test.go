@@ -322,6 +322,113 @@ func TestIntegrationLists(t *testing.T) {
 	}
 }
 
+func TestIntegrationSets(t *testing.T) {
+	c := dial(t, startServer(t))
+
+	const wrongType = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "SADD creates set",
+			args: []string{"SADD", "s", "a", "b", "a"},
+			want: ":2\r\n",
+		},
+		{
+			name: "SADD adds only new members",
+			args: []string{"SADD", "s", "b", "c"},
+			want: ":1\r\n",
+		},
+		{
+			name: "SISMEMBER present",
+			args: []string{"SISMEMBER", "s", "c"},
+			want: ":1\r\n",
+		},
+		{
+			name: "SISMEMBER absent member",
+			args: []string{"SISMEMBER", "s", "z"},
+			want: ":0\r\n",
+		},
+		{
+			name: "SISMEMBER missing key",
+			args: []string{"SISMEMBER", "missing", "a"},
+			want: ":0\r\n",
+		},
+		{
+			name: "SREM ignores absent members",
+			args: []string{"SREM", "s", "a", "z"},
+			want: ":1\r\n",
+		},
+		{
+			name: "SREM last members delete key",
+			args: []string{"SREM", "s", "b", "c"},
+			want: ":2\r\n",
+		},
+		{
+			name: "SISMEMBER after delete",
+			args: []string{"SISMEMBER", "s", "b"},
+			want: ":0\r\n",
+		},
+		{
+			name: "SET creates string",
+			args: []string{"SET", "string", "v"},
+			want: "+OK\r\n",
+		},
+		{
+			name: "SADD on string",
+			args: []string{"SADD", "string", "a"},
+			want: wrongType,
+		},
+		{
+			name: "SISMEMBER on string",
+			args: []string{"SISMEMBER", "string", "a"},
+			want: wrongType,
+		},
+		{
+			name: "SREM on string",
+			args: []string{"SREM", "string", "a"},
+			want: wrongType,
+		},
+		{
+			name: "SADD creates second set",
+			args: []string{"SADD", "s2", "a"},
+			want: ":1\r\n",
+		},
+		{
+			name: "GET on set",
+			args: []string{"GET", "s2"},
+			want: wrongType,
+		},
+		{
+			name: "LPUSH on set",
+			args: []string{"LPUSH", "s2", "x"},
+			want: wrongType,
+		},
+		{
+			name: "SET overwrites set",
+			args: []string{"SET", "s2", "hello"},
+			want: "+OK\r\n",
+		},
+		{
+			name: "SISMEMBER after overwrite",
+			args: []string{"SISMEMBER", "s2", "a"},
+			want: wrongType,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := c.cmd(tt.args...)
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIntegrationTransaction(t *testing.T) {
 	c := dial(t, startServer(t))
 	steps := []struct {

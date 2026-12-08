@@ -265,3 +265,32 @@ func handleIncr(store *Store, args []string, _ bool) CommandResult {
 	}
 	return CommandResult{Response: IntegerValue(result)}
 }
+
+func handleSAdd(store *Store, args []string, _ bool) CommandResult {
+	added, err := store.SAdd(args[0], args[1:]...)
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+
+	return CommandResult{Response: IntegerValue(int64(added))}
+}
+
+func handleSIsMember(store *Store, args []string, _ bool) CommandResult {
+	isMember, err := store.SIsMember(args[0], args[1])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+	if isMember {
+		return CommandResult{Response: IntegerValue(1)}
+	}
+	return CommandResult{Response: IntegerValue(0)}
+}
+
+func handleSRem(store *Store, args []string, _ bool) CommandResult {
+	removed, err := store.SRem(args[0], args[1:]...)
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+
+	return CommandResult{Response: IntegerValue(int64(removed))}
+}

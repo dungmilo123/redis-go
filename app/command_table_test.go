@@ -21,23 +21,29 @@ var everyCommand = []string{
 	"LLEN",
 	"BLPOP",
 	"INCR",
+	"SADD",
+	"SISMEMBER",
+	"SREM",
 }
 
 var transactionVerbs = []string{"MULTI", "DISCARD", "EXEC", "WATCH", "UNWATCH"}
 
 // validCall is the shortest legal command line for each command.
 var validCall = map[string][]string{
-	"PING":   {"PING"},
-	"ECHO":   {"ECHO", "a"},
-	"SET":    {"SET", "k", "v"},
-	"GET":    {"GET", "k"},
-	"RPUSH":  {"RPUSH", "k", "a"},
-	"LPUSH":  {"LPUSH", "k", "a"},
-	"LPOP":   {"LPOP", "k"},
-	"LRANGE": {"LRANGE", "k", "0", "-1"},
-	"LLEN":   {"LLEN", "k"},
-	"BLPOP":  {"BLPOP", "k", "0"},
-	"INCR":   {"INCR", "k"},
+	"PING":      {"PING"},
+	"ECHO":      {"ECHO", "a"},
+	"SET":       {"SET", "k", "v"},
+	"GET":       {"GET", "k"},
+	"RPUSH":     {"RPUSH", "k", "a"},
+	"LPUSH":     {"LPUSH", "k", "a"},
+	"LPOP":      {"LPOP", "k"},
+	"LRANGE":    {"LRANGE", "k", "0", "-1"},
+	"LLEN":      {"LLEN", "k"},
+	"BLPOP":     {"BLPOP", "k", "0"},
+	"INCR":      {"INCR", "k"},
+	"SADD":      {"SADD", "k", "a"},
+	"SISMEMBER": {"SISMEMBER", "k", "a"},
+	"SREM":      {"SREM", "k", "a"},
 }
 
 type wrongArityCase struct {
@@ -62,6 +68,13 @@ var wrongArityCalls = map[string][]wrongArityCase{
 	"LLEN":   {{[]string{"LLEN"}, true}, {[]string{"LLEN", "a", "b"}, true}},
 	"BLPOP":  {{[]string{"BLPOP"}, true}, {[]string{"BLPOP", "k"}, true}},
 	"INCR":   {{[]string{"INCR"}, true}, {[]string{"INCR", "a", "b"}, true}},
+	"SADD":   {{[]string{"SADD"}, true}, {[]string{"SADD", "k"}, true}},
+	"SISMEMBER": {
+		{[]string{"SISMEMBER"}, true},
+		{[]string{"SISMEMBER", "k"}, true},
+		{[]string{"SISMEMBER", "k", "a", "b"}, true},
+	},
+	"SREM": {{[]string{"SREM"}, true}, {[]string{"SREM", "k"}, true}},
 }
 
 // wantArityError formats the client-visible message independently of the
