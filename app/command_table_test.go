@@ -26,6 +26,9 @@ var everyCommand = []string{
 	"SREM",
 	"SMEMBERS",
 	"SCARD",
+	"ZADD",
+	"ZSCORE",
+	"ZCARD",
 }
 
 var transactionVerbs = []string{"MULTI", "DISCARD", "EXEC", "WATCH", "UNWATCH"}
@@ -48,6 +51,9 @@ var validCall = map[string][]string{
 	"SREM":      {"SREM", "k", "a"},
 	"SMEMBERS":  {"SMEMBERS", "k"},
 	"SCARD":     {"SCARD", "k"},
+	"ZADD":      {"ZADD", "k", "1", "a"},
+	"ZSCORE":    {"ZSCORE", "k", "a"},
+	"ZCARD":     {"ZCARD", "k"},
 }
 
 type wrongArityCase struct {
@@ -86,6 +92,19 @@ var wrongArityCalls = map[string][]wrongArityCase{
 	"SCARD": {
 		{[]string{"SCARD"}, true},
 		{[]string{"SCARD", "k", "x"}, true},
+	},
+	"ZADD": {
+		{[]string{"ZADD"}, true},
+		{[]string{"ZADD", "k"}, true},
+		{[]string{"ZADD", "k", "1"}, true},
+	},
+	"ZSCORE": {
+		{[]string{"ZSCORE", "k"}, true},
+		{[]string{"ZSCORE", "k", "x", "a"}, true},
+	},
+	"ZCARD": {
+		{[]string{"ZCARD"}, true},
+		{[]string{"ZCARD", "k", "a"}, true},
 	},
 }
 

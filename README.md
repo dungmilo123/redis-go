@@ -32,6 +32,14 @@ A Redis-compatible server written in Go that speaks the RESP protocol.
 - `SMEMBERS key` — returns every member as an array (order unspecified); a missing key returns an empty array.
 - `SCARD key` — returns the number of members in the set.
 
+### Sorted sets
+
+- `ZADD key score member [score member ...]` — adds members or updates their scores and returns how many members were newly added.
+- `ZSCORE key member` — returns the member's score as a bulk string, or a nil bulk string when the key or member is absent.
+- `ZCARD key` — returns the number of members in the sorted set.
+
+Rank and range reads, removal, increments, and `ZADD` option flags are not implemented yet.
+
 ### Transactions
 
 - `MULTI` — starts queueing; each subsequent command replies `QUEUED`.
@@ -39,8 +47,6 @@ A Redis-compatible server written in Go that speaks the RESP protocol.
 - `DISCARD` — drops the queue and leaves transaction mode.
 - `WATCH key [key ...]` — makes the next `EXEC` return a nil array if any watched key is modified.
 - `UNWATCH` — clears all watched keys.
-
-Sorted sets are not implemented yet: sorted-set commands (`ZADD` and relatives) return an unknown command error.
 
 ## Build and run
 

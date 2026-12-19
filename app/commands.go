@@ -317,3 +317,63 @@ func handleSCard(store *Store, args []string, _ bool) CommandResult {
 
 	return CommandResult{Response: IntegerValue(int64(card))}
 }
+
+func formatScore(score float64) string {
+	switch {
+	case math.IsInf(score, 1):
+		return "inf"
+	case math.IsInf(score, -1):
+		return "-inf"
+	default:
+		return strconv.FormatFloat(score, 'g', -1, 64)
+	}
+}
+
+func parseZAdd(args []string) ([]ScoredMember, error) {
+	// Redis syntax is score member [score member ...], so the count is even.
+	if len(args)%2 != 0 {
+		return []ScoredMember{}, fmt.Errorf("ERR syntax error")
+	}
+	scoredMemberPair := []ScoredMember{}
+	for i := 0; i < len(args); i += 2 {
+		score, err := strconv.ParseFloat(args[i], 64)
+		if err != nil || math.IsNaN(score) {
+			return []ScoredMember{}, fmt.Errorf("ERR value is not a valid float")
+		}
+		scoredMemberPair = append(scoredMemberPair, ScoredMember{args[i+1], score})
+	}
+
+	return scoredMemberPair, nil
+}
+
+func handleZAdd(store *Store, args []string, _ bool) CommandResult {
+	scoredMemberPair, err := parseZAdd(args[1:])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+	added, err := store.ZAdd(args[0], scoredMemberPair...)
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+	return CommandResult{Response: IntegerValue(int64(added))}
+}
+
+func handleZScore(store *Store, args []string, _ bool) CommandResult {
+	score, exists, err := store.ZScore(args[0], args[1])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+	if !exists {
+		return CommandResult{Response: NullBulk()}
+	}
+	return CommandResult{Response: Bulk(formatScore(score))}
+}
+
+func handleZCard(store *Store, args []string, _ bool) CommandResult {
+	card, err := store.ZCard(args[0])
+	if err != nil {
+		return CommandResult{Response: ErrorValue(err.Error())}
+	}
+
+	return CommandResult{Response: IntegerValue(int64(card))}
+}

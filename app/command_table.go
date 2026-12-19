@@ -34,6 +34,9 @@ var commandTable = map[string]commandEntry{
 	"SREM":      {arity: -3, run: handleSRem},
 	"SMEMBERS":  {arity: 2, run: handleSMembers},
 	"SCARD":     {arity: 2, run: handleSCard},
+	"ZADD":      {arity: -4, run: handleZAdd},
+	"ZSCORE":    {arity: 3, run: handleZScore},
+	"ZCARD":     {arity: 2, run: handleZCard},
 }
 
 func lookupCommand(name string) (commandEntry, bool) {

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -23,6 +25,7 @@ const (
 	StringValue StoredValueType = iota
 	ListValue
 	SetValue
+	SortedSetValue
 )
 
 var ErrWrongType = errors.New(
@@ -38,6 +41,11 @@ type BLPopResult struct {
 	Value string
 }
 
+type ScoredMember struct {
+	Member string
+	Score  float64
+}
+
 type Waiter struct {
 	notify chan struct{}
 	keys   []string
@@ -50,7 +58,13 @@ type Entry struct {
 	Value     string
 	List      []string
 	Set       map[string]struct{}
+	SortedSet *SortedSet
 	ExpiresAt time.Time
+}
+
+type SortedSet struct {
+	valueMap     map[string]float64 //member to score map
+	sortedMember []string           //member list sorted by score, tie-break by name
 }
 
 type Store struct {
@@ -767,4 +781,95 @@ func (s *Store) SCard(key string) (int, error) {
 	}
 
 	return len(entry.Set), nil
+}
+
+// ZAdd return the number of newly added members
+func (s *Store) ZAdd(key string, pairs ...ScoredMember) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.peekEntryLocked(key)
+	if !exists {
+		entry = Entry{
+			Type: SortedSetValue,
+			SortedSet: &SortedSet{
+				valueMap:     make(map[string]float64, len(pairs)),
+				sortedMember: []string{},
+			},
+		}
+	} else if entry.Type != SortedSetValue {
+		return 0, ErrWrongType
+	}
+
+	added := 0
+	changed := false
+	for _, member := range pairs {
+		_, exists := entry.SortedSet.valueMap[member.Member]
+		if !exists {
+			entry.SortedSet.valueMap[member.Member] = member.Score
+			entry.SortedSet.sortedMember = append(entry.SortedSet.sortedMember, member.Member)
+			added++
+			changed = true
+		} else {
+			// existed member, so update their score and dont increase the added count
+			if entry.SortedSet.valueMap[member.Member] != member.Score {
+				entry.SortedSet.valueMap[member.Member] = member.Score
+				changed = true
+			}
+		}
+	}
+
+	// Re-establish the sortedMember order
+	slices.SortFunc(entry.SortedSet.sortedMember, func(a, b string) int {
+		if c := cmp.Compare(
+			entry.SortedSet.valueMap[a],
+			entry.SortedSet.valueMap[b],
+		); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+
+	// A duplicate-only ZADD changes nothing, so it must not bump the key's
+	// version and invalidate a WATCH.
+	if !changed {
+		return 0, nil
+	}
+
+	s.putEntryLocked(key, entry)
+
+	return added, nil
+}
+
+// ZScore return the member's score at key, return false if the key is missing
+func (s *Store) ZScore(key string, member string) (float64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.liveEntryLocked(key)
+	if !exists {
+		return 0, false, nil
+	}
+	if entry.Type != SortedSetValue {
+		return 0, false, ErrWrongType
+	}
+
+	score, found := entry.SortedSet.valueMap[member]
+	return score, found, nil
+}
+
+// ZCard return the member count at the key, return 0 if the key is missing
+func (s *Store) ZCard(key string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, exists := s.liveEntryLocked(key)
+	if !exists {
+		return 0, nil
+	}
+	if entry.Type != SortedSetValue {
+		return 0, ErrWrongType
+	}
+
+	return len(entry.SortedSet.valueMap), nil
 }
