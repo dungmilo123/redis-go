@@ -19,7 +19,7 @@ func NewSession(server *Server) *Session {
 // ProcessCommand handles one parsed command, may queue, execute, or manage transaction state. Called from handleConn on each RESP frame
 func (sess *Session) ProcessCommand(args []string) RESPValue {
 	if len(args) == 0 {
-		return ErrorValue("ERR empty command")
+		return ErrorValue(ErrEmptyCommand.Error())
 	}
 
 	switch strings.ToUpper(args[0]) {

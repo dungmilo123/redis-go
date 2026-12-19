@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -11,13 +10,12 @@ import (
 // owns arity validation for normal dispatch and MULTI queueing alike.
 func executeCommand(store *Store, args []string, isInBatchMode bool) CommandResult {
 	if len(args) == 0 {
-		return CommandResult{Response: ErrorValue("ERR empty command")}
+		return CommandResult{Response: ErrorValue(ErrEmptyCommand.Error())}
 	}
 
 	entry, ok := lookupCommand(args[0])
 	if !ok {
-		return CommandResult{Response: ErrorValue(
-			fmt.Sprintf("ERR unknown command '%s'", args[0]))}
+		return CommandResult{Response: unknownCommandError(args[0])}
 	}
 	if !arityOK(entry, len(args)) {
 		return CommandResult{Response: arityError(args[0])}
@@ -111,14 +109,14 @@ func handleLRange(store *Store, args []string, _ bool) CommandResult {
 	start, err := strconv.Atoi(args[1])
 	if err != nil {
 		return CommandResult{
-			Response: ErrorValue("ERR value is not an integer or out of range"),
+			Response: ErrorValue(ErrNotIntegerOrOutOfRange.Error()),
 		}
 	}
 
 	stop, err := strconv.Atoi(args[2])
 	if err != nil {
 		return CommandResult{
-			Response: ErrorValue("ERR value is not an integer or out of range"),
+			Response: ErrorValue(ErrNotIntegerOrOutOfRange.Error()),
 		}
 	}
 
@@ -167,7 +165,7 @@ func handleLPop(store *Store, args []string, _ bool) CommandResult {
 	count, err := strconv.Atoi(args[1])
 	if err != nil {
 		return CommandResult{
-			Response: ErrorValue("ERR value is not an integer or out of range"),
+			Response: ErrorValue(ErrNotIntegerOrOutOfRange.Error()),
 		}
 	}
 	result, err := store.LPop(args[0], count)
@@ -242,14 +240,14 @@ func handleBLPop(store *Store, args []string, isInBatchMode bool) CommandResult 
 func parseBLPopTimeout(arg string) (time.Duration, error) {
 	seconds, err := strconv.ParseFloat(arg, 64)
 	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
-		return 0, fmt.Errorf("ERR timeout is not a float or out of range")
+		return 0, ErrTimeoutNotFloatOrOutOfRange
 	}
 	if seconds < 0 {
-		return 0, fmt.Errorf("ERR timeout is negative")
+		return 0, ErrTimeoutNegative
 	}
 	maxDuration := time.Duration(1<<63 - 1)
 	if seconds >= float64(maxDuration)/float64(time.Second) {
-		return 0, fmt.Errorf("ERR timeout is not a float or out of range")
+		return 0, ErrTimeoutNotFloatOrOutOfRange
 	}
 	timeout := time.Duration(seconds * float64(time.Second))
 	if seconds > 0 && timeout == 0 {
@@ -332,13 +330,13 @@ func formatScore(score float64) string {
 func parseZAdd(args []string) ([]ScoredMember, error) {
 	// Redis syntax is score member [score member ...], so the count is even.
 	if len(args)%2 != 0 {
-		return []ScoredMember{}, fmt.Errorf("ERR syntax error")
+		return []ScoredMember{}, ErrSyntax
 	}
 	scoredMemberPair := []ScoredMember{}
 	for i := 0; i < len(args); i += 2 {
 		score, err := strconv.ParseFloat(args[i], 64)
 		if err != nil || math.IsNaN(score) {
-			return []ScoredMember{}, fmt.Errorf("ERR value is not a valid float")
+			return []ScoredMember{}, ErrNotValidFloat
 		}
 		scoredMemberPair = append(scoredMemberPair, ScoredMember{args[i+1], score})
 	}

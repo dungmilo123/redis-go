@@ -29,28 +29,28 @@ func parseSetArgs(args []string) (string, string, SetOptions, error) {
 		switch option {
 		case "NX":
 			if opts.NX || opts.XX {
-				return "", "", SetOptions{}, fmt.Errorf("ERR syntax error")
+				return "", "", SetOptions{}, ErrSyntax
 			}
 			opts.NX = true
 
 		case "XX":
 			if opts.XX || opts.NX {
-				return "", "", SetOptions{}, fmt.Errorf("ERR syntax error")
+				return "", "", SetOptions{}, ErrSyntax
 			}
 			opts.XX = true
 
 		case "EX", "PX":
 			if opts.Expiration != 0 {
-				return "", "", SetOptions{}, fmt.Errorf("ERR syntax error")
+				return "", "", SetOptions{}, ErrSyntax
 			}
 
 			if i+1 >= len(args) {
-				return "", "", SetOptions{}, fmt.Errorf("ERR syntax error")
+				return "", "", SetOptions{}, ErrSyntax
 			}
 
 			n, err := strconv.ParseInt(args[i+1], 10, 64)
 			if err != nil || n <= 0 {
-				return "", "", SetOptions{}, fmt.Errorf("ERR invalid expire time in '%s' command", "set")
+				return "", "", SetOptions{}, ErrInvalidExpireTimeSet
 			}
 
 			var duration time.Duration
@@ -58,13 +58,13 @@ func parseSetArgs(args []string) (string, string, SetOptions, error) {
 			switch option {
 			case "EX":
 				if n > int64(^uint64(0)>>1)/int64(time.Second) {
-					return "", "", SetOptions{}, fmt.Errorf("ERR invalid expire time in 'set' command")
+					return "", "", SetOptions{}, ErrInvalidExpireTimeSet
 				}
 				duration = time.Duration(n) * time.Second
 
 			case "PX":
 				if n > int64(^uint64(0)>>1)/int64(time.Millisecond) {
-					return "", "", SetOptions{}, fmt.Errorf("ERR invalid expire time in 'set' command")
+					return "", "", SetOptions{}, ErrInvalidExpireTimeSet
 				}
 				duration = time.Duration(n) * time.Millisecond
 			}
@@ -73,7 +73,7 @@ func parseSetArgs(args []string) (string, string, SetOptions, error) {
 			i++
 
 		default:
-			return "", "", SetOptions{}, fmt.Errorf("ERR syntax error")
+			return "", "", SetOptions{}, ErrSyntax
 		}
 	}
 	return key, value, opts, nil

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -26,14 +25,6 @@ const (
 	ListValue
 	SetValue
 	SortedSetValue
-)
-
-var ErrWrongType = errors.New(
-	"WRONGTYPE Operation against a key holding the wrong kind of value",
-)
-
-var ErrNotIntegerOrOutOfRange = errors.New(
-	"ERR value is not an integer or out of range",
 )
 
 type BLPopResult struct {
@@ -63,8 +54,8 @@ type Entry struct {
 }
 
 type SortedSet struct {
-	valueMap     map[string]float64 //member to score map
-	sortedMember []string           //member list sorted by score, tie-break by name
+	valueMap     map[string]float64 // member to score map
+	sortedMember []string           // member list sorted by score, tie-break by name
 }
 
 type Store struct {

@@ -66,7 +66,7 @@ func checkCommand(args []string) (RESPValue, bool) {
 	entry, ok := lookupCommand(args[0])
 	if !ok {
 		// echo the client's spelling, exactly as executeCommand does
-		return ErrorValue(fmt.Sprintf("ERR unknown command '%s'", args[0])), false
+		return unknownCommandError(args[0]), false
 	}
 	if !arityOK(entry, len(args)) {
 		return arityError(args[0]), false
